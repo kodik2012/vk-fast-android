@@ -1,0 +1,28 @@
+# Local build outputs and toolchains.
+/target/
+/.build/
+/dist/
+/gen/
+/vk-auth/
+/android/entry/target/
+*.apk
+
+# Portable runtime data and credentials.
+/config/
+/cache/
+.env
+.env.*
+musixmatch.json
+*.key
+*.p12
+*.pfx
+
+# Temporary files.
+*.log
+*.tmp
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+flatpak/cargo-sources.json
+.flatpak-builder/
