@@ -1,0 +1,21 @@
+[package]
+name = "vk-fast-android"
+version = "0.15.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Android NativeActivity entry point for VK Fast"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "main"
+crate-type = ["cdylib"]
+
+[dependencies]
+vk-fast = { path = "../.." }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", default-features = false }
+# Same jni version as android-activity (already in the lockfile): reads the
+# system-bar insets from the Activity's window for the phone layout.
+jni = "0.22.4"

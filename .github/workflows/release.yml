@@ -1,0 +1,340 @@
+# Release packages are built here instead of on a developer machine.
+# A pushed tag vX.Y.Z builds every platform and creates a DRAFT release with
+# exactly the six runtime files; publishing the draft stays a manual step
+# after the OTA check of the previous client (docs/release.md).
+# Running the workflow by hand builds the same files as artifacts only.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # Smaller, faster packages for a longer build. Set here and not in
+  # Cargo.toml, so local release builds stay quick (docs/release.md); the
+  # Flatpak sandbox gets the same from its manifest.
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+
+jobs:
+  linux:
+    name: Linux AppImage and tar.gz
+    # Ubuntu 24.04 is the glibc 2.39 baseline of the Linux packages.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libclang-dev libxkbcommon-dev libx11-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libwayland-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+            libfontconfig1-dev python3 binutils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release
+      - name: Build and package
+        env:
+          CARGO_TARGET_DIR: target
+          VK_FAST_OUTPUT: ${{ github.workspace }}/dist
+        run: ./scripts/build-linux.sh
+      - name: Check that the AppImage starts
+        run: |
+          ls -l dist
+          ./dist/VK-Fast-*-linux-x86_64.AppImage --appimage-extract-and-run --help
+          # The VK client's TLS verifies a real certificate.
+          ./dist/VK-Fast-*-linux-x86_64.AppImage --appimage-extract-and-run --check-tls
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/VK-Fast-*-linux-x86_64.AppImage
+            dist/VK-Fast-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows portable zip and installer
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+      - name: Build and package
+        env:
+          VK_FAST_PYTHON: python
+        run: ./scripts/build-windows.sh --installer --output dist
+      - name: Check the portable zip and that the program starts
+        run: |
+          ls -l dist
+          # The runner image has no unzip: Python checks and unpacks it.
+          python - <<'EOF'
+          import glob, os, zipfile
+          [archive] = glob.glob('dist/VK-Fast-*-windows-x86_64.zip')
+          with zipfile.ZipFile(archive) as package:
+              names = package.namelist()
+              assert names == ['vk-fast.exe'], names
+              package.extractall(os.path.join(os.environ['RUNNER_TEMP'], 'portable'))
+          EOF
+          "$RUNNER_TEMP/portable/vk-fast.exe" --print-data-paths
+          # The VK client's TLS verifies a real certificate.
+          "$RUNNER_TEMP/portable/vk-fast.exe" --check-tls
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/VK-Fast-*-windows-x86_64.zip
+            dist/VK-Fast-*-windows-x86_64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  flatpak:
+    name: Linux Flatpak bundle
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Flatpak tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            flatpak flatpak-builder elfutils appstream desktop-file-utils python3-venv
+          # bubblewrap needs unprivileged user namespaces, which Ubuntu 24.04
+          # restricts by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Added from the repository and its key rather than flathub.flatpakrepo:
+          # that file once redirected to itself and stopped the build.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/flathub.gpg" https://dl.flathub.org/repo/flathub.gpg
+          flatpak remote-add --user --if-not-exists --gpg-import="$RUNNER_TEMP/flathub.gpg" \
+            flathub https://dl.flathub.org/repo/
+          # When Flathub's own CDN fails (it once looped its files back to
+          # themselves), its SJTU mirror stands in; Flathub's key still checks
+          # everything it serves.
+          if ! timeout 120 flatpak remote-ls --user --runtime flathub > /dev/null; then
+            echo "Flathub does not answer; using its SJTU mirror"
+            flatpak remote-modify --user --url=https://mirror.sjtu.edu.cn/flathub/ flathub
+            timeout 300 flatpak remote-ls --user --runtime flathub > /dev/null
+          fi
+      - name: Check desktop entry and metainfo
+        run: |
+          desktop-file-validate flatpak/io.github.eml3ss.VkFast.desktop
+          appstreamcli validate --no-net --explain flatpak/io.github.eml3ss.VkFast.metainfo.xml
+          # Software centres show the version from the metainfo's releases.
+          version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])")"
+          grep -q "<release version=\"$version\"" flatpak/io.github.eml3ss.VkFast.metainfo.xml \
+            || { echo "metainfo has no <release> for $version"; exit 1; }
+      # The build itself is offline: every crate comes from Cargo.lock.
+      - name: Generate cargo sources
+        run: |
+          generator="$RUNNER_TEMP/flatpak-cargo-generator.py"
+          curl -fsSL --retry 3 -o "$generator" \
+            https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
+          echo "0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380  $generator" | sha256sum -c -
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q aiohttp==3.12.15 tomlkit==0.13.3 PyYAML==6.0.2
+          "$RUNNER_TEMP/venv/bin/python" -I "$generator" Cargo.lock -o flatpak/cargo-sources.json
+      - name: Build the bundle
+        run: |
+          version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])")"
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --repo="$RUNNER_TEMP/repo" --force-clean "$RUNNER_TEMP/build" \
+            flatpak/io.github.eml3ss.VkFast.yml
+          mkdir -p dist
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            "$RUNNER_TEMP/repo" "dist/VK-Fast-$version-linux-x86_64.flatpak" io.github.eml3ss.VkFast
+      - name: Check that the Flatpak starts
+        run: |
+          ls -l dist
+          # The runtime is already installed for the build; --no-deps keeps the
+          # install from fetching the bundle's flathub.flatpakrepo again.
+          flatpak install --user -y --noninteractive --no-deps dist/VK-Fast-*-linux-x86_64.flatpak
+          flatpak run io.github.eml3ss.VkFast --help
+          # The VK client's TLS verifies a real certificate inside the sandbox.
+          flatpak run io.github.eml3ss.VkFast --check-tls
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/VK-Fast-*-linux-x86_64.flatpak
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS universal DMG
+    # One app for Apple silicon and Intel (docs/macos.md).
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+      - name: Build both architectures
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+      - name: Package universal app bundle
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          app="dist/VK Fast.app/Contents"
+          mkdir -p "$app/MacOS" "$app/Resources"
+          lipo -create -output "$app/MacOS/vk-fast" \
+            target/aarch64-apple-darwin/release/vk-fast \
+            target/x86_64-apple-darwin/release/vk-fast
+          lipo -info "$app/MacOS/vk-fast"
+          # The link helper: the default browser while VK Music links open
+          # in VK Fast (src/bin/vk-fast-links.rs).
+          helper="$app/Helpers/VK Fast Links.app/Contents"
+          mkdir -p "$helper/MacOS" "$helper/Resources"
+          lipo -create -output "$helper/MacOS/vk-fast-links" \
+            target/aarch64-apple-darwin/release/vk-fast-links \
+            target/x86_64-apple-darwin/release/vk-fast-links
+          # macOS-only icon: rounded square with a gradient, shaped and padded
+          # like system app icons (Windows and Linux keep the round icon).
+          iconset=dist/VkFast.iconset
+          mkdir -p "$iconset"
+          for size in 16 32 128 256 512; do
+            sips -z $size $size assets/vk-fast-icon-macos.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+            double=$((size * 2))
+            sips -z $double $double assets/vk-fast-icon-macos.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$iconset" -o "$app/Resources/VkFast.icns"
+          rm -r "$iconset"
+          cp "$app/Resources/VkFast.icns" "$helper/Resources/VkFast.icns"
+          cat > "$helper/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>vk-fast-links</string>
+            <key>CFBundleIconFile</key><string>VkFast</string>
+            <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast.Links</string>
+            <key>CFBundleName</key><string>VK Fast</string>
+            <key>CFBundleDisplayName</key><string>VK Fast</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSUIElement</key><true/>
+            <key>CFBundleURLTypes</key><array><dict>
+              <key>CFBundleURLName</key><string>Web links</string>
+              <key>CFBundleTypeRole</key><string>Viewer</string>
+              <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+            </dict></array>
+          </dict></plist>
+          PLIST
+          cat > "$app/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>vk-fast</string>
+            <key>CFBundleIconFile</key><string>VkFast</string>
+            <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast</string>
+            <key>CFBundleName</key><string>VK Fast</string>
+            <key>CFBundleDisplayName</key><string>VK Fast</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleURLTypes</key><array><dict>
+              <key>CFBundleURLName</key><string>io.github.eml3ss.VkFast</string>
+              <key>CFBundleURLSchemes</key><array><string>vkfast</string></array>
+            </dict></array>
+          </dict></plist>
+          PLIST
+          codesign --force --sign - "dist/VK Fast.app/Contents/Helpers/VK Fast Links.app"
+          codesign --force --sign - "dist/VK Fast.app"
+          codesign --verify --strict "dist/VK Fast.app"
+          # The installer window: the app, an arrow and Applications
+          # (scripts/macos-dmg.py; the background in 1x and 2x).
+          tiffutil -cathidpicheck assets/macos/dmg-background.png assets/macos/dmg-background@2x.png \
+            -out dist/background.tiff
+          python3 -m venv dist/dmgbuild
+          dist/dmgbuild/bin/pip install --quiet "dmgbuild>=1.6,<2"
+          dist/dmgbuild/bin/dmgbuild -s scripts/macos-dmg.py \
+            -D app="dist/VK Fast.app" -D background=dist/background.tiff \
+            -D icon="$app/Resources/VkFast.icns" \
+            "VK Fast" "VK-Fast-$version-macos-universal.dmg"
+      - name: Check that it starts
+        run: |
+          "dist/VK Fast.app/Contents/MacOS/vk-fast" --help
+          "dist/VK Fast.app/Contents/MacOS/vk-fast" --check-tls
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: VK-Fast-*-macos-universal.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, flatpak, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check version, files and notes
+        id: check
+        run: |
+          python3 - <<'EOF'
+          import os, pathlib, re, tomllib
+          version = tomllib.loads(pathlib.Path('Cargo.toml').read_text())['package']['version']
+          tag = os.environ['GITHUB_REF_NAME']
+          if tag != f'v{version}':
+              raise SystemExit(f'Tag {tag} does not match Cargo.toml version {version}')
+          expected = {
+              f'VK-Fast-{version}-linux-x86_64.AppImage',
+              f'VK-Fast-{version}-linux-x86_64.tar.gz',
+              f'VK-Fast-{version}-linux-x86_64.flatpak',
+              f'VK-Fast-{version}-windows-x86_64.zip',
+              f'VK-Fast-{version}-windows-x86_64-setup.exe',
+              f'VK-Fast-{version}-macos-universal.dmg',
+          }
+          found = {path.name for path in pathlib.Path('dist').iterdir()}
+          if found != expected:
+              raise SystemExit(f'Release files differ: {sorted(found)}')
+          changelog = pathlib.Path('CHANGELOG.md').read_text()
+          match = re.search(rf'^## {re.escape(version)}\n(.*?)(?=^## |\Z)', changelog, re.S | re.M)
+          if not match or not match.group(1).strip():
+              raise SystemExit(f'CHANGELOG.md has no section for {version}')
+          pathlib.Path('notes.md').write_text(match.group(1).strip() + '\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'version={version}\n')
+          EOF
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "VK Fast $VERSION" --notes-file notes.md dist/*

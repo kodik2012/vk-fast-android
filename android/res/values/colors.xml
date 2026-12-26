@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the default dark theme background (assets/themes/dark.json),
+         so the system bars blend with the app instead of drawing over it. -->
+    <color name="app_background">#0f1115</color>
+</resources>

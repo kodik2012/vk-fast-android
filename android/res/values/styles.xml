@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The NativeActivity window is drawn by eframe/glow edge-to-edge: on
+         Android 15/HyperOS the status and navigation bars are transparent
+         over the app surface. The app keeps its content inside the
+         WindowInsets safe area (android/entry -> platform::android) and clears
+         the strips behind the bars to app_background, so white system icons
+         stay readable over the dark scene in either theme. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/app_background</item>
+        <item name="android:statusBarColor">@color/app_background</item>
+        <item name="android:navigationBarColor">@color/app_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
