@@ -2,13 +2,14 @@
 //! the resident application remains the only owner of playback and account data.
 use std::{
     fmt,
-    sync::{
-        Arc, Mutex,
-        mpsc::{self, Receiver, SyncSender},
-    },
+    sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
 
+#[cfg(not(target_os = "android"))]
+use std::sync::{Arc, Mutex, mpsc::SyncSender};
+
+#[cfg(not(target_os = "android"))]
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, MediaRepeat,
     PlatformConfig, SeekDirection,
@@ -63,6 +64,7 @@ impl Default for Snapshot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_os = "android", allow(dead_code))] // desktop-only transports
 pub enum Command {
     Play,
     Pause,
@@ -90,6 +92,7 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+#[cfg(not(target_os = "android"))]
 impl From<souvlaki::Error> for Error {
     fn from(error: souvlaki::Error) -> Self {
         Self(error.to_string())
@@ -142,6 +145,7 @@ impl PublishCache {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub struct SystemMedia {
     controls: MediaControls,
     receiver: Receiver<Command>,
@@ -152,22 +156,46 @@ pub struct SystemMedia {
     force_seek: bool,
 }
 
+/// Android has no MPRIS/SMTC: the foreground service and framework
+/// `MediaSession` live in Java (`android/java`), and this side only pushes
+/// snapshots into it and receives transport commands from it.
+#[cfg(target_os = "android")]
+pub struct SystemMedia {
+    receiver: Receiver<Command>,
+    cache: PublishCache,
+    force_seek: bool,
+}
+
 impl SystemMedia {
     /// Must be called on the application's UI thread with its current HWND.
     /// Linux ignores the handle and registers org.mpris.MediaPlayer2.vk-fast.
     pub fn new(hwnd: Option<isize>, repaint: RepaintTarget) -> Result<Self, Error> {
-        let (sender, receiver) = mpsc::sync_channel(128);
-        let published_id = Arc::new(Mutex::new(None));
-        let controls = create_controls(hwnd, &sender, &repaint, &published_id)?;
-        Ok(Self {
-            controls,
-            receiver,
-            sender,
-            repaint,
-            published_id,
-            cache: PublishCache::default(),
-            force_seek: false,
-        })
+        #[cfg(target_os = "android")]
+        {
+            let _ = hwnd;
+            let (sender, receiver) = mpsc::sync_channel(128);
+            crate::platform::android::set_media_sink(sender, repaint);
+            Ok(Self {
+                receiver,
+                cache: PublishCache::default(),
+                force_seek: false,
+            })
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let (sender, receiver) = mpsc::sync_channel(128);
+            let published_id = Arc::new(Mutex::new(None));
+            let controls = create_controls(hwnd, &sender, &repaint, &published_id)?;
+            Ok(Self {
+                controls,
+                receiver,
+                sender,
+                repaint,
+                published_id,
+                cache: PublishCache::default(),
+                force_seek: false,
+            })
+        }
     }
 
     pub fn drain_commands(&mut self) -> Vec<Command> {
@@ -181,22 +209,69 @@ impl SystemMedia {
 
     /// The MPRIS service survives renderer recreation; SMTC belongs to HWND.
     pub fn rebind_window(&mut self, hwnd: Option<isize>) -> Result<(), Error> {
-        #[cfg(target_os = "windows")]
+        #[cfg(target_os = "android")]
         {
-            // HWND values can be recycled after native window recreation.
-            // The former HWND may already be destroyed. Failure to disable
-            // that retired controller must not prevent binding the new one.
-            let _ = self.controls.detach();
-            self.controls = create_controls(hwnd, &self.sender, &self.repaint, &self.published_id)?;
-            self.cache = PublishCache::default();
+            let _ = hwnd;
+            Ok(())
         }
-        #[cfg(not(target_os = "windows"))]
-        let _ = (hwnd, &self.sender, &self.repaint);
+        #[cfg(not(target_os = "android"))]
+        {
+            #[cfg(target_os = "windows")]
+            {
+                // HWND values can be recycled after native window recreation.
+                // The former HWND may already be destroyed. Failure to disable
+                // that retired controller must not prevent binding the new one.
+                let _ = self.controls.detach();
+                self.controls =
+                    create_controls(hwnd, &self.sender, &self.repaint, &self.published_id)?;
+                self.cache = PublishCache::default();
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = (hwnd, &self.sender, &self.repaint);
+            Ok(())
+        }
+    }
+
+    /// Android publishes no-op stopped snapshots until playback has started;
+    /// the Java side owns the notification, `MediaSession` and cover download.
+    #[cfg(target_os = "android")]
+    pub fn publish(&mut self, snapshot: &Snapshot) -> Result<(), Error> {
+        let snapshot = normalize(snapshot)?;
+        let now = Instant::now();
+        let plan = self.cache.plan(&snapshot, now);
+        if !(plan.metadata || plan.playback || self.force_seek) {
+            return Ok(());
+        }
+        let track = snapshot.track.as_ref();
+        let duration_ms = track
+            .and_then(|track| track.duration)
+            .map_or(0, |duration| {
+                duration.as_millis().min(i64::MAX as u128) as i64
+            });
+        let position_ms = snapshot.position.as_millis().min(i64::MAX as u128) as i64;
+        crate::platform::android::publish_media(
+            track.map_or("", |track| track.title.as_str()),
+            track.map_or("", |track| track.artist.as_str()),
+            track.and_then(|track| track.album.as_deref()).unwrap_or(""),
+            track.and_then(|track| track.cover_url.as_deref()),
+            duration_ms,
+            snapshot.status,
+            position_ms,
+        );
+        self.cache.track = Some(snapshot.track);
+        self.cache.status = Some(snapshot.status);
+        self.cache.position = snapshot.position;
+        self.cache.position_at = Some(now);
+        self.cache.volume = Some(snapshot.volume);
+        self.cache.shuffle = Some(snapshot.shuffle);
+        self.cache.repeat = Some(snapshot.repeat);
+        self.force_seek = false;
         Ok(())
     }
 
     /// Call from app logic. Unchanged paused states publish nothing; normal
     /// progress is capped at 1Hz while explicit seeks publish immediately.
+    #[cfg(not(target_os = "android"))]
     pub fn publish(&mut self, snapshot: &Snapshot) -> Result<(), Error> {
         let snapshot = normalize(snapshot)?;
         let now = Instant::now();
@@ -268,6 +343,7 @@ impl SystemMedia {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn create_controls(
     hwnd: Option<isize>,
     sender: &SyncSender<Command>,
@@ -300,6 +376,7 @@ fn create_controls(
     Ok(controls)
 }
 
+#[cfg(not(target_os = "android"))]
 fn command_from_event(event: MediaControlEvent, current_id: Option<String>) -> Option<Command> {
     Some(match event {
         MediaControlEvent::Play => Command::Play,
@@ -335,6 +412,7 @@ fn command_from_event(event: MediaControlEvent, current_id: Option<String>) -> O
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn media_repeat(repeat: RepeatMode) -> MediaRepeat {
     match repeat {
@@ -344,6 +422,7 @@ fn media_repeat(repeat: RepeatMode) -> MediaRepeat {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn direction_sign(direction: SeekDirection) -> f64 {
     match direction {
         SeekDirection::Forward => 1.0,
@@ -415,6 +494,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn commands_preserve_seek_targets_and_clamp_only_finite_volume() {
         assert_eq!(

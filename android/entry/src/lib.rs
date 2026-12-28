@@ -10,13 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use jni::{
     JavaVM, jni_sig, jni_str,
-    objects::{JObject, JValue},
+    objects::{JClass, JObject, JValue},
 };
 use winit::platform::android::activity::AndroidApp;
 
 static VM: AtomicUsize = AtomicUsize::new(0);
 static ACTIVITY: AtomicUsize = AtomicUsize::new(0);
 static INSETS_FAILED: AtomicBool = AtomicBool::new(false);
+static MEDIA_FAILED: AtomicBool = AtomicBool::new(false);
+
+const MEDIA_SERVICE_CLASS: &str = "io.github.eml3ss.vkfast.MediaPlaybackService";
 
 /// System bar, cutout and keyboard insets in physical pixels
 /// (`[left, top, right, bottom]`).
@@ -91,7 +94,9 @@ fn safe_area_insets_px() -> [f32; 4] {
             let left = env.get_field(&values, field("left"), jni_sig!("I"))?.i()?;
             let top = env.get_field(&values, field("top"), jni_sig!("I"))?.i()?;
             let right = env.get_field(&values, field("right"), jni_sig!("I"))?.i()?;
-            let bottom = env.get_field(&values, field("bottom"), jni_sig!("I"))?.i()?;
+            let bottom = env
+                .get_field(&values, field("bottom"), jni_sig!("I"))?
+                .i()?;
             Ok([left, top, right, bottom])
         } else {
             let method = |name: &str| jni::strings::JNIString::from(name);
@@ -131,9 +136,7 @@ fn safe_area_insets_px() -> [f32; 4] {
         }
     });
     match result {
-        Ok([left, top, right, bottom]) => {
-            [left as f32, top as f32, right as f32, bottom as f32]
-        }
+        Ok([left, top, right, bottom]) => [left as f32, top as f32, right as f32, bottom as f32],
         Err(error) => {
             if !INSETS_FAILED.swap(true, Ordering::Relaxed) {
                 eprintln!("VK Fast: system bar insets are unavailable: {error:?}");
@@ -143,11 +146,101 @@ fn safe_area_insets_px() -> [f32; 4] {
     }
 }
 
+/// Pushes the current media snapshot to the Java foreground service
+/// (`MediaPlaybackService.publishState`). Called from the app's logic thread
+/// roughly once a second while playing and on every state/track change.
+fn media_publish(
+    title: &str,
+    artist: &str,
+    album: &str,
+    cover_url: Option<&str>,
+    duration_ms: i64,
+    status: i32,
+    position_ms: i64,
+) {
+    let (vm, activity) = (VM.load(Ordering::Acquire), ACTIVITY.load(Ordering::Acquire));
+    if vm == 0 || activity == 0 {
+        return;
+    }
+    // SAFETY: both pointers were stored from the live `AndroidApp` in
+    // `android_main`; the JVM and Activity outlive the native thread loop.
+    let vm = unsafe { JavaVM::from_raw(vm as *mut _) };
+    let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        // SAFETY: the Activity global reference stays valid while the native
+        // thread runs, and this local reference does not escape the frame.
+        let activity = unsafe { JObject::from_raw(env, activity as jni::sys::jobject) };
+        // The native thread is not attached by the Java class loader, so
+        // resolve the service class through the Activity's own loader.
+        let loader = env
+            .call_method(
+                &activity,
+                jni_str!("getClassLoader"),
+                jni_sig!("()Ljava/lang/ClassLoader;"),
+                &[],
+            )?
+            .l()?;
+        let class_name: JObject = env.new_string(MEDIA_SERVICE_CLASS)?.into();
+        let class_object = env
+            .call_method(
+                &loader,
+                jni_str!("loadClass"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
+                &[JValue::Object(&class_name)],
+            )?
+            .l()?;
+        let class: JClass = env.cast_local::<JClass>(class_object)?;
+        let title_object: JObject = env.new_string(title)?.into();
+        let artist_object: JObject = env.new_string(artist)?.into();
+        let album_object: JObject = env.new_string(album)?.into();
+        let cover_object: JObject = env.new_string(cover_url.unwrap_or(""))?.into();
+        let args = [
+            JValue::Object(&activity),
+            JValue::Int(status as jni::sys::jint),
+            JValue::Object(&title_object),
+            JValue::Object(&artist_object),
+            JValue::Object(&album_object),
+            JValue::Object(&cover_object),
+            JValue::Long(duration_ms as jni::sys::jlong),
+            JValue::Long(position_ms as jni::sys::jlong),
+        ];
+        let _ = env.call_static_method(
+            &class,
+            jni_str!("publishState"),
+            jni_sig!(
+                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ)V"
+            ),
+            &args,
+        )?;
+        Ok(())
+    });
+    if let Err(error) = result
+        && !MEDIA_FAILED.swap(true, Ordering::Relaxed)
+    {
+        eprintln!("VK Fast: media notification bridge is unavailable: {error:?}");
+    }
+}
+
+/// Called from `MediaPlaybackService.nativeOnMediaCommand` (Java main thread):
+/// 1 play, 2 pause, 3 toggle, 4 next, 5 previous, 6 stop, 7 seek to ms.
+///
+/// # Safety
+/// Called by the JVM with a valid `JNIEnv*` and `jclass`; neither is used.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_eml3ss_vkfast_MediaPlaybackService_nativeOnMediaCommand(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    code: jni::sys::jint,
+    position_ms: jni::sys::jlong,
+) {
+    vk_fast::android_deliver_media_command(code, position_ms);
+}
+
 /// Called by `android-activity` on its NativeActivity main-loop thread.
 #[unsafe(no_mangle)]
 pub fn android_main(app: AndroidApp) {
     VM.store(app.vm_as_ptr() as usize, Ordering::Release);
     ACTIVITY.store(app.activity_as_ptr() as usize, Ordering::Release);
     vk_fast::set_android_safe_area_provider(safe_area_insets_px);
+    vk_fast::set_android_media_publisher(media_publish);
     vk_fast::android_run(app);
 }

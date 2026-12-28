@@ -36,6 +36,19 @@ pub fn set_android_safe_area_provider(provider: fn() -> [f32; 4]) {
     platform::android::set_safe_area_provider(provider);
 }
 
+/// Registers the JNI media publisher from `android/entry`
+/// (`title, artist, album, cover_url, duration_ms, status, position_ms`).
+#[cfg(target_os = "android")]
+pub fn set_android_media_publisher(publisher: fn(&str, &str, &str, Option<&str>, i64, i32, i64)) {
+    platform::android::set_media_publisher(publisher);
+}
+
+/// Delivers a media transport command from the Java `MediaSession`/notification.
+#[cfg(target_os = "android")]
+pub fn android_deliver_media_command(code: i32, position_ms: i64) {
+    platform::android::deliver_media_command(code, position_ms);
+}
+
 /// Called by `android/entry` from `android_main` on the NativeActivity thread.
 #[cfg(target_os = "android")]
 pub fn android_run(app: winit::platform::android::activity::AndroidApp) {

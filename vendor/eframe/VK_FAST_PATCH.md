@@ -183,3 +183,9 @@ cargo test --manifest-path vendor/eframe/Cargo.toml --target-dir target \
 - macOS: an app started from its `.app` bundle keeps the bundle's icon in the
   Dock (`set_title_and_icon_mac`); the window icon is not applied over it, so
   macOS shapes the icon like every other app icon.
+- Android: a window detached on pause (screen off, lock screen, background)
+  keeps ticking `App::logic` without a surface. Due repaints whose window is
+  gone are routed to the background logic pass instead of being dropped, and
+  Glow synthesises a hidden `RawInput` for such logic-only passes. Playback,
+  automatic track advancement and media commands therefore continue with no
+  UI frames; the UI resumes unchanged when the window returns.

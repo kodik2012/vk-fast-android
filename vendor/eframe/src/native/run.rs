@@ -242,7 +242,12 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                         }
                     }
                 } else {
-                    log::trace!("No window found for {window_id:?}");
+                    // Android (and any other backend that detaches a window while
+                    // the app stays alive) has no surface to paint on, but app
+                    // logic must keep running: playback, track advancement and
+                    // media commands all work without UI frames. Tick logic only.
+                    log::trace!("No window found for {window_id:?}; running logic only");
+                    background_window_ids.push(*window_id);
                 }
                 false
             });

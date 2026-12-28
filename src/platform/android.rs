@@ -4,13 +4,97 @@
 //! using `storage::app_paths`. Nothing here touches desktop integrations
 //! (tray, MPRIS/SMTC, Discord RPC, global hotkeys, single-instance IPC).
 
-use std::sync::OnceLock;
+use std::{
+    sync::{Mutex, OnceLock, mpsc::SyncSender},
+    time::Duration,
+};
+
+use crate::{
+    platform::system_media::{Command, Status},
+    ui::repaint_target::RepaintTarget,
+};
 
 /// Set by `android/entry` before `android_run`: reads the status bar, cutout,
 /// navigation bar and keyboard insets in physical pixels
 /// (`[left, top, right, bottom]`). It lives in the `cdylib` crate because
 /// only that crate may call JNI.
 static SAFE_AREA_PROVIDER: OnceLock<fn() -> [f32; 4]> = OnceLock::new();
+
+/// Pushes a media snapshot to the Java foreground service
+/// (`title, artist, album, cover_url, duration_ms, status, position_ms`,
+/// status: 0 stopped, 1 paused, 2 playing). Implemented in `android/entry`
+/// with JNI calls; the application crate itself stays free of `unsafe`.
+type MediaPublisher = fn(&str, &str, &str, Option<&str>, i64, i32, i64);
+static MEDIA_PUBLISHER: OnceLock<MediaPublisher> = OnceLock::new();
+
+/// Commands received from the Java `MediaSession`/notification are queued
+/// here and wake egui; the resident application remains the only owner of
+/// playback.
+static MEDIA_SINK: Mutex<Option<(SyncSender<Command>, RepaintTarget)>> = Mutex::new(None);
+
+pub fn set_media_publisher(publisher: MediaPublisher) {
+    let _ = MEDIA_PUBLISHER.set(publisher);
+}
+
+pub fn set_media_sink(sender: SyncSender<Command>, repaint: RepaintTarget) {
+    if let Ok(mut sink) = MEDIA_SINK.lock() {
+        *sink = Some((sender, repaint));
+    }
+}
+
+pub fn publish_media(
+    title: &str,
+    artist: &str,
+    album: &str,
+    cover_url: Option<&str>,
+    duration_ms: i64,
+    status: Status,
+    position_ms: i64,
+) {
+    let Some(publisher) = MEDIA_PUBLISHER.get() else {
+        return;
+    };
+    let status = match status {
+        Status::Stopped => 0,
+        Status::Paused => 1,
+        Status::Playing => 2,
+    };
+    publisher(
+        title,
+        artist,
+        album,
+        cover_url,
+        duration_ms.max(0),
+        status,
+        position_ms.max(0),
+    );
+}
+
+/// Called from `android/entry`'s JNI callback (Java main thread or a binder
+/// thread): 1 play, 2 pause, 3 toggle, 4 next, 5 previous, 6 stop,
+/// 7 seek to `position_ms`.
+pub fn deliver_media_command(code: i32, position_ms: i64) {
+    let command = match code {
+        1 => Command::Play,
+        2 => Command::Pause,
+        3 => Command::Toggle,
+        4 => Command::Next,
+        5 => Command::Previous,
+        6 => Command::Stop,
+        7 => Command::SetPosition {
+            position: Duration::from_millis(position_ms.clamp(0, i64::from(u32::MAX)) as u64),
+            track_id: None,
+        },
+        _ => return,
+    };
+    let Ok(mut sink) = MEDIA_SINK.lock() else {
+        return;
+    };
+    if let Some((sender, repaint)) = sink.as_mut() {
+        let _ = sender.try_send(command);
+        repaint.request_repaint();
+    }
+}
 
 pub fn set_safe_area_provider(provider: fn() -> [f32; 4]) {
     let _ = SAFE_AREA_PROVIDER.set(provider);

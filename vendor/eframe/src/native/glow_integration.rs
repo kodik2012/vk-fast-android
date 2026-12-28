@@ -689,42 +689,61 @@ impl GlowWinitRunning<'_> {
             let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
                 return Ok(EventResult::Wait);
             };
-            let Some(window) = viewport.window.as_ref() else {
-                return Ok(EventResult::Wait);
-            };
-            egui_winit::update_viewport_info(&mut viewport.info, &egui_ctx, window, false);
-
-            #[cfg(target_os = "windows")]
-            if window.is_minimized() == Some(true)
-                && let Some(mut startup) = viewport.startup.take()
-            {
-                let _ = startup.release_now();
-            }
-
-            let is_visible = viewport.info.visible().unwrap_or(true);
-            #[cfg(target_os = "windows")]
-            let is_visible = is_visible || viewport.startup.is_some();
-
-            let Some(egui_winit) = viewport.egui_winit.as_mut() else {
-                return Ok(EventResult::Wait);
-            };
-            let mut raw_input = egui_winit.take_egui_input(window);
             let viewport_ui_cb = viewport.viewport_ui_cb.clone();
+            if let Some(window) = viewport.window.clone() {
+                egui_winit::update_viewport_info(&mut viewport.info, &egui_ctx, &window, false);
 
-            let show_ui = !logic_only
-                && (is_visible
-                    || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id));
+                #[cfg(target_os = "windows")]
+                if window.is_minimized() == Some(true)
+                    && let Some(mut startup) = viewport.startup.take()
+                {
+                    let _ = startup.release_now();
+                }
 
-            self.integration.pre_update();
+                let is_visible = viewport.info.visible().unwrap_or(true);
+                #[cfg(target_os = "windows")]
+                let is_visible = is_visible || viewport.startup.is_some();
 
-            raw_input.time = Some(self.integration.beginning.elapsed().as_secs_f64());
-            raw_input.viewports = glutin
-                .viewports
-                .iter()
-                .map(|(id, viewport)| (*id, viewport.info.clone()))
-                .collect();
+                let Some(egui_winit) = viewport.egui_winit.as_mut() else {
+                    return Ok(EventResult::Wait);
+                };
+                let mut raw_input = egui_winit.take_egui_input(&window);
 
-            (raw_input, viewport_ui_cb, is_visible, show_ui)
+                let show_ui = !logic_only
+                    && (is_visible
+                        || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id));
+
+                self.integration.pre_update();
+
+                raw_input.time = Some(self.integration.beginning.elapsed().as_secs_f64());
+                raw_input.viewports = glutin
+                    .viewports
+                    .iter()
+                    .map(|(id, viewport)| (*id, viewport.info.clone()))
+                    .collect();
+
+                (raw_input, viewport_ui_cb, is_visible, show_ui)
+            } else {
+                // Android detaches the native window and GL surface while the
+                // activity is paused (screen off, lock screen, notification
+                // shade, another app). VK Fast keeps app logic running without
+                // a window, so synthesise a hidden input frame for logic only.
+                if !logic_only || viewport_ui_cb.is_some() {
+                    return Ok(EventResult::Wait);
+                }
+                let mut raw_input = egui::RawInput {
+                    viewport_id,
+                    ..Default::default()
+                };
+                self.integration.pre_update();
+                raw_input.time = Some(self.integration.beginning.elapsed().as_secs_f64());
+                raw_input.viewports = glutin
+                    .viewports
+                    .iter()
+                    .map(|(id, viewport)| (*id, viewport.info.clone()))
+                    .collect();
+                (raw_input, viewport_ui_cb, false, false)
+            }
         };
 
         if viewport_id == ViewportId::ROOT && raw_input.viewport().close_requested() {

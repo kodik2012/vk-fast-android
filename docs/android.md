@@ -1,9 +1,12 @@
 # Android (ARM64, experimental)
 
-VK Fast собирается для Android как нативный `NativeActivity` без Gradle, Java и
-WebView: интерфейс egui/eframe рисуется через OpenGL ES (`glow` + `glutin`/EGL),
-звук выводится через AAudio (`cpal` 0.18), сеть и декодирование остаются на Rust.
-Целевая сборка — `aarch64-linux-android`, `minSdk 26` (Android 8.0+), `targetSdk 34`.
+VK Fast собирается для Android как нативный `NativeActivity` без Gradle,
+AndroidX и WebView: интерфейс egui/eframe рисуется через OpenGL ES (`glow` +
+`glutin`/EGL), звук выводится через AAudio (`cpal` 0.18), сеть и декодирование
+остаются на Rust. Небольшая Java-прослойка (`android/java`) владеет только
+системной стороной воспроизведения: foreground-сервисом, уведомлением и
+`MediaSession`. Целевая сборка — `aarch64-linux-android`, `minSdk 26` (Android 8.0+),
+`targetSdk 34`.
 
 Это перенос существующего кода, а не отдельное приложение: десктопная сборка
 `cargo build` не меняется по поведению, а Android-ветки включаются `cfg(target_os = "android")`.
@@ -41,9 +44,49 @@ WebView: интерфейс egui/eframe рисуется через OpenGL ES (`
   (`system_titlebar` принудительно включён), трей, Discord RPC, глобальные
   клавиши громкости, обработчик ссылок и выбор папок скрыты; `discord_rpc_enabled()`
   и `minimize_to_tray()` возвращают `false`.
-- `android/AndroidManifest.xml`, `android/res`, `android/build-apk.ps1` — манифест
-  `NativeActivity` (`android:hasCode="false"`, `android.app.lib_name=main`),
-  иконки из `assets/vk-fast-icon-512.png`, сборка APK через `aapt2`/`zipalign`/`apksigner`.
+- `android/AndroidManifest.xml`, `android/res`, `android/java`, `android/build-apk.ps1` —
+  манифест (`android:hasCode="true"`, `android.app.lib_name=main`), иконки из
+  `assets/vk-fast-icon-512.png`, векторные иконки уведомления
+  (`res/drawable/ic_stat_vkfast.xml`, `ic_play`, `ic_pause`, `ic_prev`, `ic_next`,
+  `ic_stop`), сборка APK через `aapt2` → `javac` → `d8` → `zipalign` → `apksigner`.
+  Разрешения только `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK`; камеры и микрофона нет.
+- `android/java/io/github/eml3ss/vkfast/VkFastActivity.java` — наследник
+  `NativeActivity`: вся отрисовка, звук и логика в `libmain.so`, а `onDestroy`
+  (Back, удаление задачи, завершение процесса) останавливает медиасервис, чтобы
+  уведомление не пережило приложение. Пауза от выключения экрана или ухода в фон
+  активность не уничтожает.
+- `android/java/io/github/eml3ss/vkfast/MediaPlaybackService.java` — foreground-сервис
+  типа `mediaPlayback` (без AndroidX): уведомление `Notification.MediaStyle` с
+  действиями предыдущий/пауза-плей/следующий/стоп, `MediaSession` для экрана
+  блокировки, гарнитуры и кнопок Bluetooth, аудиофокус (`AUDIOFOCUS_GAIN`,
+  `USAGE_MEDIA`/`CONTENT_TYPE_MUSIC`; временная или постоянная потеря ставит паузу,
+  возврат фокуса после временной потери возобновляет), partial `WakeLock` только
+  пока музыка играет, фоновая загрузка и уменьшение обложки (~384 px) для
+  уведомления и экрана блокировки. Сервис стартует из foreground-активности при
+  первом активном состоянии и живёт с уведомлением на паузе, пока сессия
+  открыта: так Android 12+ не запрещает старт из фона. `START_NOT_STICKY`;
+  `onTaskRemoved` и `onDestroy` активности останавливают сервис.
+- `android/entry/src/lib.rs` — JNI-мост `Rust ↔ Java`: `MediaPlaybackService.publishState`
+  (класс ищется через class loader Activity, а не `FindClass` на нативной нити)
+  получает состояние трека и позицию, а экспортированный
+  `Java_io_github_eml3ss_vkfast_MediaPlaybackService_nativeOnMediaCommand`
+  принимает команды `play/pause/toggle/next/previous/stop/seek`. Команды идут в
+  `vk_fast::android_deliver_media_command` и `platform::android`, публикация — в
+  `platform::android::publish_media`.
+- `src/platform/system_media.rs` — на Android вместо `souvlaki` бэкенд
+  `SystemMedia`: те же типы `Status`/`TrackMetadata`/`Snapshot`/`Command`,
+  `PublishCache` и `normalize`, но `publish` передаёт снимок в Java, а
+  `drain_commands` читает очередь от JNI; `rebind_window` — no-op. Десктопный путь
+  `souvlaki` не изменён.
+- `vendor/winit` (0.30.13, локальный патч `[patch.crates-io]`, см.
+  `vendor/winit/VK_FAST_PATCH.md`) и `vendor/eframe` (см.
+  `vendor/eframe/VK_FAST_PATCH.md`) — пока Activity на паузе (экран выключен,
+  блокировка, фон), цикл событий продолжает обрабатывать пользовательские события
+  и дедлайны `WaitUntil`, а eframe при отсутствии окна запускает
+  `App::logic`-проход без UI и GPU. Поэтому воспроизведение, автопереход на
+  следующий трек и системные медиакоманды работают без кадров интерфейса; при
+  возврате окна UI восстанавливается без изменений.
 - `android/entry/src/lib.rs`, `src/platform/android.rs`, `src/app.rs` (`raw_input_hook`,
   `clear_color`, `render`) — системные панели Android. `android/entry` сохраняет
   `JavaVM` и Activity и регистрирует в `vk_fast` чтение `WindowInsets`
@@ -82,13 +125,18 @@ WebView: интерфейс egui/eframe рисуется через OpenGL ES (`
 
 ## Что отключено или отличается от десктопа
 
-- Нет трея, MPRIS/SMTC/`souvlaki` (на Android у `souvlaki` пустая платформа),
+- Нет трея, MPRIS/SMTC/`souvlaki` (на Android у `souvlaki` пустая платформа;
+  вместо неё `MediaSession` и медиауведомление из `MediaPlaybackService`),
   Discord RPC, глобальных медиаклавиш, OTA-обновлений и обработчика ссылок.
-- **Фоновая игра не поддерживается**: нет foreground service, audio focus,
-  wake lock и MediaSession. При уходе Activity в фон/уничтожении система может
-  остановить или убить процесс; Android может уничтожить Activity при смене
-  конфигурации — `android_main` тогда вызывается заново, приложение
-  восстанавливает сохранённую сессию и позицию из состояния.
+- Воспроизведение и автопереход работают с выключенным/заблокированным экраном и в
+  фоне: foreground-сервис `mediaPlayback` с уведомлением и `MediaSession` не даёт
+  системе заморозить процесс, partial wake lock удерживает CPU во сне, а патчи
+  `winit`/`eframe` продолжают тикать логику без окна. Уведомление и экран
+  блокировки показывают название, исполнителя, обложку и кнопки
+  предыдущий/пауза-плей/следующий/стоп, перемотка доступна через `MediaSession`.
+  Android 13+ не требует `POST_NOTIFICATIONS` для уведомлений медиасессии.
+  Если система всё же завершит процесс, приложение восстановит сохранённую сессию
+  и позицию из состояния.
 - Сессия (`music-session.json`) на Android сохраняется **без шифрования ключом
   системного хранилища**: `keyring-core` не имеет Android-бэкенда
   (`SystemSecrets` возвращает `Unsupported`), поэтому `save_record_at` пишет
@@ -121,9 +169,11 @@ WebView: интерфейс egui/eframe рисуется через OpenGL ES (`
    Распаковывайте NDK в короткий путь (`C:\android-ndk-r27c`): длинные пути
    `sysroot` иначе могут не распаковаться, и clang не найдёт `assert.h`.
    Целостность архива: 781 511 249 байт.
-3. Android build-tools (`aapt2`, `zipalign`, `apksigner`) и `android.jar` API 34+
+3. Android build-tools (`aapt2`, `d8`, `zipalign`, `apksigner`) и `android.jar` API 34+
    (`C:\nd\bt\android-14`, `C:\nd\plat\android-34\android.jar` на этой машине).
-4. Keystore для подписи (`C:\nd\debug.keystore`, отладный ключ Android).
+4. JDK 17 (`javac`; `JAVA_HOME` или `C:\nd\jdk\jdk-*`) — компилирует Java-сервис,
+   `d8` превращает классы в `classes.dex`.
+5. Keystore для подписи (`C:\nd\debug.keystore`, отладный ключ Android).
 
 Скрипт сам находит NDK, build-tools, `android.jar`, keystore и `cargo`:
 
@@ -158,8 +208,15 @@ $jar = "C:\nd\plat\android-34\android.jar"
 $so = "target\aarch64-linux-android\release\libmain.so" # или %TEMP%\vkfast-target\...
 & $aapt2 compile --dir android\res -o target\res.zip
 & $aapt2 link -o target\base.apk -I $jar --manifest android\AndroidManifest.xml `
-  --min-sdk-version 26 --target-sdk-version 34 --version-code 1500 --version-name 0.15.0 target\res.zip
-# положить $so как lib/arm64-v8a/libmain.so внутрь base.apk (без сжатия)
+  --java target\gen --min-sdk-version 26 --target-sdk-version 34 `
+  --version-code 1500 --version-name 0.15.0 target\res.zip
+# Java-сервис + сгенерированный R.java -> classes.dex (в путях без кириллицы)
+& "C:\nd\jdk\jdk-17.0.21+9\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options `
+  -bootclasspath $jar -classpath $jar -d target\classes `
+  android\java\io\github\eml3ss\vkfast\*.java target\gen\io\github\eml3ss\vkfast\R.java
+& "C:\nd\bt\android-14\d8.bat" --release --min-api 26 --lib $jar --output target\dex `
+  (Get-ChildItem target\classes -Recurse -Filter *.class | ForEach-Object { $_.FullName })
+# положить $so как lib/arm64-v8a/libmain.so (без сжатия) и target\dex\classes.dex внутрь base.apk
 & "C:\nd\bt\android-14\zipalign.exe" -f -p 4 target\base.apk target\aligned.apk
 & "C:\nd\bt\android-14\apksigner.bat" sign --ks C:\nd\debug.keystore --ks-pass pass:android `
   --ks-key-alias androiddebugkey --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true `
@@ -171,8 +228,8 @@ $so = "target\aarch64-linux-android\release\libmain.so" # или %TEMP%\vkfast-t
 ```powershell
 & C:\adb\adb.exe devices
 & C:\adb\adb.exe install -r vk-fast-android-0.15.0-arm64.apk
-& C:\adb\adb.exe shell am start -n io.github.eml3ss.vkfast/android.app.NativeActivity
-& C:\adb\adb.exe logcat -d -s RustStdoutStderr VKFast AndroidRuntime ActivityTaskManager | Select-Object -Last 60
+& C:\adb\adb.exe shell am start -n io.github.eml3ss.vkfast/.VkFastActivity
+& C:\adb\adb.exe logcat -d -s RustStdoutStderr VKFast VkFastMedia AndroidRuntime ActivityTaskManager | Select-Object -Last 60
 ```
 
 Диагностика:
@@ -184,4 +241,11 @@ $so = "target\aarch64-linux-android\release\libmain.so" # или %TEMP%\vkfast-t
 & C:\adb\adb.exe shell run-as io.github.eml3ss.vkfast cat files/cache/start-error.txt
 # логи воспроизведения (при включённой настройке «Включить логи»)
 & C:\adb\adb.exe shell run-as io.github.eml3ss.vkfast ls files/cache
+# медиасервис, уведомление, MediaSession и wake lock
+& C:\adb\adb.exe shell dumpsys activity services io.github.eml3ss.vkfast
+& C:\adb\adb.exe shell dumpsys notification --noredact | Select-String -Pattern 'vkfast|MediaStyle|mMediaSessionToken' -Context 2,4
+& C:\adb\adb.exe shell dumpsys media_session | Select-String -Pattern 'VKFast|state=PlaybackState|metadata:' -Context 1,3
+& C:\adb\adb.exe shell dumpsys power | Select-String -Pattern 'VK Fast:playback|PARTIAL_WAKE_LOCK'
+# проверить, что камеры и микрофона нет в разрешениях
+& C:\nd\bt\android-14\aapt2.exe dump permissions vk-fast-android-0.15.0-arm64.apk
 ```
