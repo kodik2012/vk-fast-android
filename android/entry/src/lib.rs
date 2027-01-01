@@ -220,6 +220,37 @@ fn media_publish(
     }
 }
 
+/// Opens an https link through `VkFastActivity.openExternalUrl` (browser or
+/// the VK app). The URL has already been checked by `qr_auth::valid_qr_url`.
+fn open_external_url(url: &str) -> bool {
+    let (vm, activity) = (VM.load(Ordering::Acquire), ACTIVITY.load(Ordering::Acquire));
+    if vm == 0 || activity == 0 {
+        return false;
+    }
+    // SAFETY: both pointers were stored from the live `AndroidApp`; the JVM
+    // and Activity outlive the native thread loop.
+    let vm = unsafe { JavaVM::from_raw(vm as *mut _) };
+    match vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        // SAFETY: the Activity global reference stays valid while the native
+        // thread runs, and this local reference does not escape the frame.
+        let activity = unsafe { JObject::from_raw(env, activity as jni::sys::jobject) };
+        let url_object: JObject = env.new_string(url)?.into();
+        env.call_method(
+            &activity,
+            jni_str!("openExternalUrl"),
+            jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::Object(&url_object)],
+        )?
+        .z()
+    }) {
+        Ok(opened) => opened,
+        Err(error) => {
+            eprintln!("VK Fast: could not open external link: {error:?}");
+            false
+        }
+    }
+}
+
 /// Called from `MediaPlaybackService.nativeOnMediaCommand` (Java main thread):
 /// 1 play, 2 pause, 3 toggle, 4 next, 5 previous, 6 stop, 7 seek to ms.
 ///
@@ -242,5 +273,6 @@ pub fn android_main(app: AndroidApp) {
     ACTIVITY.store(app.activity_as_ptr() as usize, Ordering::Release);
     vk_fast::set_android_safe_area_provider(safe_area_insets_px);
     vk_fast::set_android_media_publisher(media_publish);
+    vk_fast::set_android_url_opener(open_external_url);
     vk_fast::android_run(app);
 }

@@ -809,11 +809,7 @@ impl MusicApp {
         }
     }
 
-    pub(super) fn handle_lyrics_action(
-        &mut self,
-        ctx: &egui::Context,
-        action: lyrics_ui::Action,
-    ) {
+    pub(super) fn handle_lyrics_action(&mut self, ctx: &egui::Context, action: lyrics_ui::Action) {
         match action {
             lyrics_ui::Action::Close => {
                 self.lyrics.open = false;

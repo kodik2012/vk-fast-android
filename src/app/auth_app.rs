@@ -355,9 +355,10 @@ impl MusicApp {
             while let Ok(event) = events.try_recv() {
                 match event {
                     qr_auth::Event::Ready { url, expires_in } => {
-                        self.qr_texture = qr_image(ctx, &url);
+                        let link_mode = cfg!(target_os = "android");
+                        self.qr_texture = if link_mode { None } else { qr_image(ctx, &url) };
                         self.qr_url = Some(url);
-                        if self.qr_texture.is_none() {
+                        if !link_mode && self.qr_texture.is_none() {
                             self.qr_error = Some(UiError::QrImage);
                         }
                         self.qr_expires =
@@ -876,7 +877,7 @@ impl MusicApp {
         }
         if pointing(ui.add_enabled(
             can_login,
-            egui::Button::new(t("Войти по QR-коду", "Sign in with QR code")).min_size(button_size),
+            egui::Button::new(language.alternate_sign_in_label()).min_size(button_size),
         ))
         .clicked()
         {
@@ -971,7 +972,7 @@ impl MusicApp {
     }
 
     pub(super) fn qr_accepts_code(&self) -> bool {
-        self.qr_texture.is_some()
+        (self.qr_texture.is_some() || cfg!(target_os = "android"))
             && self.qr_pending.is_some()
             && self
                 .qr_expires
@@ -991,10 +992,13 @@ impl MusicApp {
             .qr_error
             .as_ref()
             .map(|error| error.message(self.language));
+        let link_mode = cfg!(target_os = "android");
         let output = crate::ui::qr_login_ui::show(
             ctx,
             crate::ui::qr_login_ui::View {
                 language: self.language,
+                link_mode,
+                link_ready: self.qr_url.is_some(),
                 texture: self.qr_texture.as_ref(),
                 stage: self.qr_stage,
                 pending: self.qr_pending.is_some(),
@@ -1021,9 +1025,22 @@ impl MusicApp {
                 }
             }
             Some(crate::ui::qr_login_ui::Action::UsePassword) => self.open_password_login(),
+            Some(crate::ui::qr_login_ui::Action::OpenLink) => self.open_qr_link(),
             None => {}
         }
         Some(output.layout)
+    }
+
+    /// Opens the QR sign-in link from `qr_auth` in the browser/VK app. The
+    /// current token request keeps polling, so approving the link signs in
+    /// without any cookies or web session inside VK Fast.
+    fn open_qr_link(&mut self) {
+        let Some(url) = self.qr_url.as_deref() else {
+            return;
+        };
+        if !qr_auth::valid_qr_url(url) || !crate::platform::open_external_url(url) {
+            self.qr_error = Some(UiError::LinkOpen);
+        }
     }
 
     pub(super) fn password_window(&mut self, ctx: &egui::Context) {

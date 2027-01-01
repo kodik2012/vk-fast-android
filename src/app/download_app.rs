@@ -365,8 +365,7 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-download-folder".into())
             .spawn(move || {
-                let picked =
-                    crate::platform::file_dialog::pick_folder(title, start);
+                let picked = crate::platform::file_dialog::pick_folder(title, start);
                 let _ = sender.send(picked);
                 repaint.request_repaint();
             })

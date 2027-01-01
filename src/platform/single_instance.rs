@@ -3,6 +3,10 @@
 //! Android has no second-process guard (see `acquire`), so the IPC helpers below
 //! are unused there.
 #![cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg(not(target_os = "android"))]
+use std::thread;
+#[cfg(any(windows, test, all(unix, not(target_os = "android"))))]
+use std::time::Instant;
 use std::{
     collections::VecDeque,
     io,
@@ -13,10 +17,6 @@ use std::{
     thread::JoinHandle,
     time::Duration,
 };
-#[cfg(not(target_os = "android"))]
-use std::thread;
-#[cfg(any(windows, test, all(unix, not(target_os = "android"))))]
-use std::time::Instant;
 
 use crate::ui::repaint_target::RepaintTarget;
 

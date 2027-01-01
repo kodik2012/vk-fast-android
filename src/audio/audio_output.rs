@@ -100,7 +100,12 @@ pub fn open(
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "android", test))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "android",
+    test
+))]
 mod windows_channels;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod windows_status;

@@ -483,7 +483,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                     .put(
                         column.next(LINK, 0.0),
                         egui::Button::new(
-                            RichText::new(t("Войти по QR-коду", "Sign in with QR code"))
+                            RichText::new(view.language.alternate_sign_in_label())
                                 .size(13.0)
                                 .color(theme::accent_light(SOFT_BLUE)),
                         )

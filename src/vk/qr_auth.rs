@@ -103,12 +103,28 @@ impl Error {
     }
 
     pub fn localized(&self, language: Language) -> String {
+        let link = cfg!(target_os = "android");
         let text = match self {
-            Self::Canceled => language.text("Вход по QR отменён.", "QR sign-in canceled."),
-            Self::Expired => language.text(
-                "QR-код истёк. Создайте новый код.",
-                "The QR code expired. Generate a new code.",
-            ),
+            Self::Canceled => {
+                if link {
+                    language.text("Вход по ссылке отменён.", "Link sign-in canceled.")
+                } else {
+                    language.text("Вход по QR отменён.", "QR sign-in canceled.")
+                }
+            }
+            Self::Expired => {
+                if link {
+                    language.text(
+                        "Ссылка истекла. Создайте новую ссылку.",
+                        "The link expired. Generate a new link.",
+                    )
+                } else {
+                    language.text(
+                        "QR-код истёк. Создайте новый код.",
+                        "The QR code expired. Generate a new code.",
+                    )
+                }
+            }
             Self::Declined => language.text(
                 "Вход отклонён на телефоне.",
                 "Sign-in was declined on the phone.",
@@ -117,14 +133,32 @@ impl Error {
                 "VK временно ограничил запросы. Попробуйте позже.",
                 "VK is limiting requests for now. Try again later.",
             ),
-            Self::Network => language.text(
-                "Не удалось связаться с VK для входа по QR.",
-                "Could not connect to VK for QR sign-in.",
-            ),
-            Self::Timeout => language.text(
-                "VK не ответил вовремя. Повторите вход по QR.",
-                "VK timed out. Try QR sign-in again.",
-            ),
+            Self::Network => {
+                if link {
+                    language.text(
+                        "Не удалось связаться с VK для входа по ссылке.",
+                        "Could not connect to VK for link sign-in.",
+                    )
+                } else {
+                    language.text(
+                        "Не удалось связаться с VK для входа по QR.",
+                        "Could not connect to VK for QR sign-in.",
+                    )
+                }
+            }
+            Self::Timeout => {
+                if link {
+                    language.text(
+                        "VK не ответил вовремя. Повторите вход по ссылке.",
+                        "VK timed out. Try link sign-in again.",
+                    )
+                } else {
+                    language.text(
+                        "VK не ответил вовремя. Повторите вход по QR.",
+                        "VK timed out. Try QR sign-in again.",
+                    )
+                }
+            }
             Self::Http(code) => {
                 return format!(
                     "{} {code}.",
@@ -134,24 +168,49 @@ impl Error {
             Self::Api(code) => {
                 return format!(
                     "{} (VK {code}).",
-                    language.text(
-                        "VK отклонил запрос входа по QR",
-                        "VK rejected the QR sign-in request"
-                    )
+                    if link {
+                        language.text(
+                            "VK отклонил запрос входа по ссылке",
+                            "VK rejected the link sign-in request",
+                        )
+                    } else {
+                        language.text(
+                            "VK отклонил запрос входа по QR",
+                            "VK rejected the QR sign-in request",
+                        )
+                    }
                 );
             }
-            Self::InvalidResponse => language.text(
-                "Формат входа по QR у VK изменился или не распознан.",
-                "VK's QR sign-in format changed or was not recognized.",
-            ),
+            Self::InvalidResponse => {
+                if link {
+                    language.text(
+                        "Формат входа по ссылке у VK изменился или не распознан.",
+                        "VK's link sign-in format changed or was not recognized.",
+                    )
+                } else {
+                    language.text(
+                        "Формат входа по QR у VK изменился или не распознан.",
+                        "VK's QR sign-in format changed or was not recognized.",
+                    )
+                }
+            }
             Self::PhoneVerification => language.text(
                 "VK требует дополнительную проверку аккаунта. Завершите её в официальном приложении VK и повторите вход.",
                 "VK requires additional account verification. Complete it in the official VK app and try again.",
             ),
-            Self::Finish => language.text(
-                "Вход подтверждён, но VK не выдал сессию для музыки. Повторите вход по QR.",
-                "Sign-in was approved, but VK did not issue a music session. Try QR sign-in again.",
-            ),
+            Self::Finish => {
+                if link {
+                    language.text(
+                        "Вход подтверждён, но VK не выдал сессию для музыки. Повторите вход по ссылке.",
+                        "Sign-in was approved, but VK did not issue a music session. Try link sign-in again.",
+                    )
+                } else {
+                    language.text(
+                        "Вход подтверждён, но VK не выдал сессию для музыки. Повторите вход по QR.",
+                        "Sign-in was approved, but VK did not issue a music session. Try QR sign-in again.",
+                    )
+                }
+            }
             Self::IncorrectCode => language.text(
                 "Код не подошёл. Проверьте код на телефоне и попробуйте ещё раз.",
                 "The code was incorrect. Check the code on your phone and try again.",
@@ -241,7 +300,7 @@ fn allowed_url(url: &Url) -> bool {
         })
 }
 
-fn valid_qr_url(value: &str) -> bool {
+pub(crate) fn valid_qr_url(value: &str) -> bool {
     value.len() <= 16_384
         && Url::parse(value).is_ok_and(|url| {
             url.scheme() == "https"

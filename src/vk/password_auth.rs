@@ -210,10 +210,19 @@ impl Error {
                     )
                 );
             }
-            Self::InvalidResponse => language.text(
-                "Формат ответа VK не распознан. Попробуйте войти по QR-коду.",
-                "VK's sign-in response was not recognized. Try signing in with a QR code.",
-            ),
+            Self::InvalidResponse => {
+                if cfg!(target_os = "android") {
+                    language.text(
+                        "Формат ответа VK не распознан. Попробуйте войти по ссылке.",
+                        "VK's sign-in response was not recognized. Try signing in with a link.",
+                    )
+                } else {
+                    language.text(
+                        "Формат ответа VK не распознан. Попробуйте войти по QR-коду.",
+                        "VK's sign-in response was not recognized. Try signing in with a QR code.",
+                    )
+                }
+            }
             Self::IncorrectCredentials => {
                 language.text("Неверный логин или пароль.", "Wrong login or password.")
             }
@@ -221,18 +230,45 @@ impl Error {
                 "Код не подошёл. Проверьте его и попробуйте ещё раз.",
                 "The code was incorrect. Check it and try again.",
             ),
-            Self::CaptchaRequired => language.text(
-                "VK запросил проверку «Я не робот». Войдите по QR-коду.",
-                "VK requested human verification. Sign in with a QR code instead.",
-            ),
-            Self::PhoneVerification => language.text(
-                "VK требует дополнительную проверку аккаунта. Войдите по QR-коду.",
-                "VK requires additional account verification. Sign in with a QR code.",
-            ),
-            Self::TooManyAttempts => language.text(
-                "Слишком много попыток входа. Подождите немного или войдите по QR-коду.",
-                "Too many sign-in attempts. Wait a moment or sign in with a QR code.",
-            ),
+            Self::CaptchaRequired => {
+                if cfg!(target_os = "android") {
+                    language.text(
+                        "VK запросил проверку «Я не робот». Войдите по ссылке.",
+                        "VK requested human verification. Sign in with a link instead.",
+                    )
+                } else {
+                    language.text(
+                        "VK запросил проверку «Я не робот». Войдите по QR-коду.",
+                        "VK requested human verification. Sign in with a QR code instead.",
+                    )
+                }
+            }
+            Self::PhoneVerification => {
+                if cfg!(target_os = "android") {
+                    language.text(
+                        "VK требует дополнительную проверку аккаунта. Войдите по ссылке.",
+                        "VK requires additional account verification. Sign in with a link.",
+                    )
+                } else {
+                    language.text(
+                        "VK требует дополнительную проверку аккаунта. Войдите по QR-коду.",
+                        "VK requires additional account verification. Sign in with a QR code.",
+                    )
+                }
+            }
+            Self::TooManyAttempts => {
+                if cfg!(target_os = "android") {
+                    language.text(
+                        "Слишком много попыток входа. Подождите немного или войдите по ссылке.",
+                        "Too many sign-in attempts. Wait a moment or sign in with a link.",
+                    )
+                } else {
+                    language.text(
+                        "Слишком много попыток входа. Подождите немного или войдите по QR-коду.",
+                        "Too many sign-in attempts. Wait a moment or sign in with a QR code.",
+                    )
+                }
+            }
             Self::NoAnswer => language.text(
                 "Время ожидания кода вышло. Повторите вход.",
                 "Timed out waiting for the code. Try signing in again.",

@@ -904,6 +904,7 @@ enum UiError {
     Qr(qr_auth::Error),
     QrCode(qr_auth::Error),
     QrImage,
+    LinkOpen,
     Password(password_auth::Error),
     Playback(PlaybackError),
     NoStream,
@@ -933,6 +934,12 @@ impl UiError {
                 .text(
                     "Не удалось отобразить QR-код. Обновите его.",
                     "Could not display the QR code. Refresh it.",
+                )
+                .into(),
+            Self::LinkOpen => language
+                .text(
+                    "Не удалось открыть ссылку. Обновите её или войдите по логину и паролю.",
+                    "Could not open the link. Refresh it or sign in with login and password.",
                 )
                 .into(),
             Self::NoStream => language
@@ -1459,6 +1466,9 @@ pub struct MusicApp {
     playlist_removal: playlist_removal::State,
     /// Set while a reorderable list draws its rows: rows may then be dragged.
     row_drag_enabled: bool,
+    /// The row under a touch held long enough to move: it is highlighted
+    /// until the finger moves or its menu opens.
+    row_drag_armed: bool,
     /// The rect of the row whose drag began this frame.
     row_drag_started: Option<egui::Rect>,
     /// The lifted copy of a dragged row is being drawn: it starts no drag.
@@ -2158,6 +2168,7 @@ impl MusicApp {
             error_shown: None,
             playlist_removal: playlist_removal::State::default(),
             row_drag_enabled: false,
+            row_drag_armed: false,
             row_drag_started: None,
             row_drag_lane: false,
             reorder_request: None,
@@ -3046,61 +3057,62 @@ impl MusicApp {
         }
         self.lyrics.reset_player_reveal();
         if !phone {
-        let left_max = (ui.available_width() * 0.4).clamp(LEFT_PANEL_WIDTHS.0, LEFT_PANEL_WIDTHS.1);
-        self.update_left_sidebar_collapse(ui);
-        let left_collapsed = self.left_sidebar_collapsed;
-        self.seed_panel_width(ui.ctx(), 0, LEFT_PANEL_ID);
-        let left_margin_x = if left_collapsed { 12 } else { 18 };
-        let left_size_range = if left_collapsed {
-            LEFT_PANEL_COLLAPSED_WIDTH..=LEFT_PANEL_COLLAPSED_WIDTH
-        } else {
-            LEFT_PANEL_WIDTHS.0..=left_max
-        };
-        let left = egui::Panel::left(LEFT_PANEL_ID)
-            .resizable(true)
-            .default_size(if left_collapsed {
-                LEFT_PANEL_COLLAPSED_WIDTH
+            let left_max =
+                (ui.available_width() * 0.4).clamp(LEFT_PANEL_WIDTHS.0, LEFT_PANEL_WIDTHS.1);
+            self.update_left_sidebar_collapse(ui);
+            let left_collapsed = self.left_sidebar_collapsed;
+            self.seed_panel_width(ui.ctx(), 0, LEFT_PANEL_ID);
+            let left_margin_x = if left_collapsed { 12 } else { 18 };
+            let left_size_range = if left_collapsed {
+                LEFT_PANEL_COLLAPSED_WIDTH..=LEFT_PANEL_COLLAPSED_WIDTH
             } else {
-                self.panel_widths[0]
-            })
-            .size_range(left_size_range)
-            // Panels as dark as the page are set apart by a line.
-            .show_separator_line(theme::panel_line().is_some())
-            .frame(
-                Frame::new()
-                    .fill(theme::panel())
-                    .inner_margin(egui::Margin {
-                        left: left_margin_x,
-                        right: left_margin_x,
-                        top: 18
-                            + if self.system_titlebar {
-                                0
-                            } else {
-                                titlebar::native_buttons_inset(ui.ctx()) as i8
-                            },
-                        bottom: if self.settings_open { 18 } else { 9 },
-                    }),
-            )
-            .show(ui, |ui| {
-                if self.settings_open {
-                    self.settings_sidebar(ui);
+                LEFT_PANEL_WIDTHS.0..=left_max
+            };
+            let left = egui::Panel::left(LEFT_PANEL_ID)
+                .resizable(true)
+                .default_size(if left_collapsed {
+                    LEFT_PANEL_COLLAPSED_WIDTH
                 } else {
-                    self.sidebar(ui);
+                    self.panel_widths[0]
+                })
+                .size_range(left_size_range)
+                // Panels as dark as the page are set apart by a line.
+                .show_separator_line(theme::panel_line().is_some())
+                .frame(
+                    Frame::new()
+                        .fill(theme::panel())
+                        .inner_margin(egui::Margin {
+                            left: left_margin_x,
+                            right: left_margin_x,
+                            top: 18
+                                + if self.system_titlebar {
+                                    0
+                                } else {
+                                    titlebar::native_buttons_inset(ui.ctx()) as i8
+                                },
+                            bottom: if self.settings_open { 18 } else { 9 },
+                        }),
+                )
+                .show(ui, |ui| {
+                    if self.settings_open {
+                        self.settings_sidebar(ui);
+                    } else {
+                        self.sidebar(ui);
+                    }
+                });
+            if !left_collapsed {
+                self.remember_panel_width(ui.ctx(), 0, LEFT_PANEL_ID, left.response.rect.width());
+                // At the expanded minimum, the panel can still be dragged further
+                // left into its icon-only mode, so keep the bidirectional cursor.
+                if left.response.rect.width() <= LEFT_PANEL_WIDTHS.0 + 0.5
+                    && ui
+                        .ctx()
+                        .read_response(egui::Id::new(LEFT_PANEL_ID).with("__resize"))
+                        .is_some_and(|response| response.hovered() || response.dragged())
+                {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
-            });
-        if !left_collapsed {
-            self.remember_panel_width(ui.ctx(), 0, LEFT_PANEL_ID, left.response.rect.width());
-            // At the expanded minimum, the panel can still be dragged further
-            // left into its icon-only mode, so keep the bidirectional cursor.
-            if left.response.rect.width() <= LEFT_PANEL_WIDTHS.0 + 0.5
-                && ui
-                    .ctx()
-                    .read_response(egui::Id::new(LEFT_PANEL_ID).with("__resize"))
-                    .is_some_and(|response| response.hovered() || response.dragged())
-            {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-        }
         }
         egui::Panel::top("header")
             .resizable(false)

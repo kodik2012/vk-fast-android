@@ -1,4 +1,5 @@
-//! A compact, staged QR sign-in dialog. Authentication stays in the app worker.
+//! A compact, staged sign-in dialog: QR code on desktop, or the same VK link
+//! opened in the browser/VK app on Android. Authentication stays in the app worker.
 use eframe::egui::{self, Align, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::{
@@ -14,6 +15,10 @@ const SOFT_BLUE: Color32 = Color32::from_rgb(149, 185, 236);
 
 pub struct View<'a> {
     pub language: Language,
+    /// Android cannot scan a QR shown on its own screen: the same VK link
+    /// opens in the browser or the VK app and the dialog waits for approval.
+    pub link_mode: bool,
+    pub link_ready: bool,
     pub texture: Option<&'a egui::TextureHandle>,
     pub stage: Stage,
     pub pending: bool,
@@ -29,6 +34,7 @@ pub enum Action {
     Refresh,
     Submit,
     UsePassword,
+    OpenLink,
 }
 
 pub type Layout = (Rect, Rect, Option<[Rect; 2]>, [Rect; 2]);
@@ -36,6 +42,9 @@ pub type Layout = (Rect, Rect, Option<[Rect; 2]>, [Rect; 2]);
 pub struct Output {
     pub action: Option<Action>,
     pub layout: Layout,
+    /// The "Open link" button in link mode, while the link is usable.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub link: Option<Rect>,
 }
 
 fn label(ui: &mut egui::Ui, rect: Rect, text: &str, size: f32, color: Color32, centered: bool) {
@@ -163,6 +172,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
     let t = |ru, en| view.language.text(ru, en);
     let mut action = None;
     let mut confirmation = None;
+    let mut link = None;
     let mut actions = [Rect::NOTHING; 2];
     let width = (ctx.content_rect().width() - 80.0).clamp(360.0, 512.0);
     let height = (ctx.content_rect().height() - 96.0).clamp(360.0, 432.0);
@@ -184,7 +194,11 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
             ui.painter().text(
                 header.center(),
                 Align2::CENTER_CENTER,
-                t("Вход через QR", "Sign in via QR"),
+                if view.link_mode {
+                    t("Вход по ссылке", "Sign in via link")
+                } else {
+                    t("Вход через QR", "Sign in via QR")
+                },
                 FontId::new(24.0, theme::semibold()),
                 theme::tone(TEXT),
             );
@@ -202,13 +216,12 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 egui::pos2(canvas.center().x, canvas.top() + 61.0),
                 egui::vec2(312.0, 28.0),
             );
-            for (index, title) in [
-                t("1  Сканирование", "1  Scan code"),
-                t("2  Подтверждение", "2  Confirm"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            let steps = if view.link_mode {
+                [t("1  Открыть ссылку", "1  Open link"), t("2  Подтверждение", "2  Confirm")]
+            } else {
+                [t("1  Сканирование", "1  Scan code"), t("2  Подтверждение", "2  Confirm")]
+            };
+            for (index, title) in steps.into_iter().enumerate() {
                 let pill = Rect::from_min_size(
                     progress.min + egui::vec2(index as f32 * 164.0, 0.0),
                     egui::vec2(148.0, 28.0),
@@ -347,7 +360,11 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 let refresh = button(
                     ui,
                     refresh_rect,
-                    t("Обновить QR", "Refresh QR"),
+                    if view.link_mode {
+                        t("Обновить ссылку", "Refresh link")
+                    } else {
+                        t("Обновить QR", "Refresh QR")
+                    },
                     false,
                     true,
                 );
@@ -410,6 +427,116 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                     view.language,
                 );
                 actions = [cancel.rect, cancel.rect];
+                if cancel.clicked() {
+                    action = Some(Action::Cancel);
+                }
+            } else if view.link_mode {
+                let expired = view.remaining == Some(0);
+                let usable = !expired && view.error.is_none();
+                let center_x = canvas.center().x;
+                let content_bottom = body.bottom() - 38.0;
+                let controls = 240.0_f32.min(width - 24.0);
+                let refresh_rect = Rect::from_center_size(
+                    egui::pos2(center_x, content_bottom - 58.0),
+                    egui::vec2(controls, 36.0),
+                );
+                let cancel_rect = Rect::from_center_size(
+                    egui::pos2(center_x, content_bottom - 18.0),
+                    egui::vec2(controls, 28.0),
+                );
+                if usable {
+                    let primary_rect = Rect::from_center_size(
+                        egui::pos2(center_x, refresh_rect.top() - 46.0),
+                        egui::vec2(controls, 44.0),
+                    );
+                    let available = Rect::from_min_max(
+                        egui::pos2(canvas.left() + 12.0, body.top() + 4.0),
+                        egui::pos2(canvas.right() - 12.0, primary_rect.top() - 12.0),
+                    );
+                    let text_rect = Rect::from_center_size(
+                        available.center(),
+                        egui::vec2(available.width(), 64.0_f32.min(available.height())),
+                    );
+                    label(
+                        ui,
+                        text_rect,
+                        t(
+                            "Откройте ссылку в браузере или приложении VK и подтвердите вход. После подтверждения вход завершится здесь автоматически.",
+                            "Open the link in your browser or the VK app and approve the sign-in. You will be signed in here automatically.",
+                        ),
+                        13.0,
+                        theme::muted(),
+                        true,
+                    );
+                    let open = button(
+                        ui,
+                        primary_rect,
+                        t("Открыть ссылку", "Open link"),
+                        true,
+                        view.link_ready,
+                    );
+                    link = Some(open.rect);
+                    if open.clicked() {
+                        action = Some(Action::OpenLink);
+                    }
+                    let timer = Rect::from_center_size(
+                        egui::pos2(center_x, (primary_rect.bottom() + refresh_rect.top()) * 0.5),
+                        egui::vec2(width - 24.0, 18.0),
+                    );
+                    let status = if let Some(seconds) = view.remaining {
+                        format!(
+                            "{} {}:{:02}",
+                            t("Действует", "Expires in"),
+                            seconds / 60,
+                            seconds % 60
+                        )
+                    } else {
+                        t("Создаём ссылку…", "Creating link…").into()
+                    };
+                    label(ui, timer, &status, 12.0, theme::muted(), true);
+                } else {
+                    label(
+                        ui,
+                        Rect::from_center_size(
+                            egui::pos2(center_x, body.center().y - 48.0),
+                            egui::vec2(width, 28.0),
+                        ),
+                        if expired {
+                            t("Ссылка устарела", "Link expired")
+                        } else {
+                            t("Не удалось войти", "Could not sign in")
+                        },
+                        18.0,
+                        theme::tone(TEXT),
+                        true,
+                    );
+                    label(
+                        ui,
+                        Rect::from_center_size(
+                            egui::pos2(center_x, body.center().y - 4.0),
+                            egui::vec2(width - 36.0, 64.0),
+                        ),
+                        view.error.unwrap_or(t(
+                            "Обновите ссылку и откройте её ещё раз.",
+                            "Refresh the link and open it again.",
+                        )),
+                        13.0,
+                        theme::muted(),
+                        true,
+                    );
+                }
+                let refresh = button(
+                    ui,
+                    refresh_rect,
+                    t("Обновить ссылку", "Refresh link"),
+                    !usable,
+                    !(view.stage == Stage::Creating && view.pending && view.error.is_none()),
+                );
+                let cancel = cancel_button(ui, cancel_rect, view.language);
+                actions = [refresh.rect, cancel.rect];
+                if refresh.clicked() {
+                    action = Some(Action::Refresh);
+                }
                 if cancel.clicked() {
                     action = Some(Action::Cancel);
                 }
@@ -548,6 +675,8 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 if cancel.clicked() {
                     action = Some(Action::Cancel);
                 }
+            }
+            if !code_mode && !finishing {
                 let password_rect = Rect::from_center_size(
                     egui::pos2(canvas.center().x, canvas.bottom() - 14.0),
                     egui::vec2(width, 28.0),
@@ -582,6 +711,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
     Output {
         action,
         layout: (modal.response.rect, modal.inner, confirmation, actions),
+        link,
     }
 }
 
@@ -614,6 +744,8 @@ mod tests {
                         &ctx,
                         View {
                             language: Language::English,
+                            link_mode: false,
+                            link_ready: false,
                             texture: None,
                             stage: if entry {
                                 Stage::Confirming
@@ -673,5 +805,87 @@ mod tests {
             frame(false, click(target, false)).0.action,
             Some(Action::Cancel)
         );
+    }
+
+    #[test]
+    fn link_mode_opens_the_link_only_when_ready_and_usable() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut code = String::new();
+        let mut time = 0.0;
+        let mut frame = |link_ready: bool, remaining: Option<u64>, events: Vec<egui::Event>| {
+            time += 0.2;
+            let mut result = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(412.0, 860.0),
+                    )),
+                    time: Some(time),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    result = Some(show(
+                        &ctx,
+                        View {
+                            language: Language::English,
+                            link_mode: true,
+                            link_ready,
+                            texture: None,
+                            stage: Stage::Waiting,
+                            pending: true,
+                            remaining,
+                            code_entry: false,
+                            code: &mut code,
+                            error: None,
+                        },
+                    ));
+                },
+            );
+            output.textures_delta.clear();
+            result.unwrap()
+        };
+        let click = |position, pressed| {
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        for _ in 0..3 {
+            assert_eq!(frame(false, Some(120), Vec::new()).action, None);
+        }
+        let waiting = frame(false, Some(120), Vec::new());
+        let pending_button = waiting
+            .link
+            .expect("the link button is laid out while loading");
+        assert_eq!(
+            frame(false, Some(120), click(pending_button.center(), true)).action,
+            None
+        );
+        assert_eq!(
+            frame(false, Some(120), click(pending_button.center(), false)).action,
+            None
+        );
+        let ready = frame(true, Some(120), Vec::new());
+        let target = ready.link.expect("the link button is usable");
+        assert_eq!(
+            frame(true, Some(120), click(target.center(), true)).action,
+            None
+        );
+        assert_eq!(
+            frame(true, Some(120), click(target.center(), false)).action,
+            Some(Action::OpenLink)
+        );
+        let expired = frame(true, Some(0), Vec::new());
+        assert!(expired.link.is_none());
+        assert_eq!(expired.action, None);
     }
 }

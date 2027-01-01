@@ -43,6 +43,12 @@ pub fn set_android_media_publisher(publisher: fn(&str, &str, &str, Option<&str>,
     platform::android::set_media_publisher(publisher);
 }
 
+/// Registers the JNI link opener from `android/entry` (`Intent.ACTION_VIEW`).
+#[cfg(target_os = "android")]
+pub fn set_android_url_opener(opener: fn(&str) -> bool) {
+    platform::android::set_url_opener(opener);
+}
+
 /// Delivers a media transport command from the Java `MediaSession`/notification.
 #[cfg(target_os = "android")]
 pub fn android_deliver_media_command(code: i32, position_ms: i64) {

@@ -62,6 +62,15 @@ use eframe::egui::{self, Context, Event, MouseWheelUnit, TouchPhase, Vec2};
 /// per notch. egui's own default is 40.
 pub const WHEEL_STEP: f32 = 120.0;
 
+/// A finger held still this long on a track row may drag it to a new place.
+pub const TOUCH_REORDER_HOLD: f64 = 1.0;
+/// A finger held still this long on a track row opens its menu. egui's own
+/// long touch is shorter and would fire before a row can be picked up, so
+/// touch screens use this time instead.
+pub const TOUCH_MENU_HOLD: f64 = 2.0;
+/// How far a finger may wander during either hold before it scrolls instead.
+pub const TOUCH_HOLD_SLOP: f32 = 6.0;
+
 /// How much further a Linux touchpad gesture scrolls than its deltas say, to
 /// match a macOS touchpad.
 pub const TOUCHPAD_SCALE: f32 = 1.8;
@@ -71,14 +80,14 @@ pub const TOUCHPAD_SCALE: f32 = 1.8;
 /// clock, so a frame that is slow to draw is not taken for a pause.
 const GESTURE_GAP: f64 = 0.15;
 /// The glide's exponential decay time, in seconds.
-const GLIDE_DECAY: f32 = 0.35;
+pub(crate) const GLIDE_DECAY: f32 = 0.35;
 /// The release speed below which a lift starts no glide, points per second.
-const GLIDE_START: f32 = 120.0;
+pub(crate) const GLIDE_START: f32 = 120.0;
 /// The speed at which a glide stops, points per second.
-const GLIDE_STOP: f32 = 40.0;
+pub(crate) const GLIDE_STOP: f32 = 40.0;
 /// How long fingers may rest on the pad before lifting and still glide, in
 /// seconds: the span the release speed is measured over.
-const GLIDE_REST: f64 = 0.1;
+pub(crate) const GLIDE_REST: f64 = 0.1;
 /// A first movement this much wider than it is tall starts a sideways
 /// gesture.
 const SIDEWAYS: f32 = 1.2;
@@ -172,6 +181,16 @@ impl Scrolling {
         let default = egui::InputOptions::default().line_scroll_speed;
         if ctx.options(|options| options.input_options.line_scroll_speed) == default {
             ctx.options_mut(|options| options.input_options.line_scroll_speed = WHEEL_STEP);
+        }
+        // Touch screens hold a track row for two seconds before its menu
+        // opens; egui's own long touch must not click the row earlier.
+        if cfg!(target_os = "android") || ctx.input(|input| input.has_touch_screen()) {
+            let duration = ctx.options(|options| options.input_options.max_click_duration);
+            if duration < TOUCH_MENU_HOLD {
+                ctx.options_mut(|options| {
+                    options.input_options.max_click_duration = TOUCH_MENU_HOLD;
+                });
+            }
         }
 
         let options = ctx.options(|options| options.input_options);

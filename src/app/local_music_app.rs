@@ -796,8 +796,7 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-local-folder".into())
             .spawn(move || {
-                let picked =
-                    crate::platform::file_dialog::pick_folder(title, start);
+                let picked = crate::platform::file_dialog::pick_folder(title, start);
                 let _ = sender.send(picked);
                 repaint.request_repaint();
             })
@@ -961,114 +960,123 @@ impl MusicApp {
         let more = self.more_view(&tracks, false);
         let mut action = None;
         let mut track_action = None;
+        // Mirrors the reorder flag below for the non-empty list that has rows.
+        let touch_reorder =
+            !tracks.is_empty() && !self.current_sort().active() && self.local_reorderable();
         theme::fade_next_scroll_bar();
-        theme::scroll_area(
-            ui,
-            egui::ScrollArea::vertical()
-                .id_salt("local-files")
-                .auto_shrink([false, false]),
-            |ui| {
-                action = detail_ui::local_header(
-                    ui,
-                    &mut self.covers,
-                    detail_ui::AlbumView {
-                        cover_key: None,
-                        language,
-                        title: language.text("Локальные треки", "Local tracks"),
-                        artists: &[],
-                        creator: None,
-                        image_url: cover_url.as_deref(),
-                        subtitle: &folder,
-                        track_count: tracks.len(),
-                        loading: self.local.scan == Scan::Scanning && tracks.is_empty(),
-                        playing,
-                        // Only its cover: the pencil opens that.
-                        can_edit_playlist: true,
-                        follow: None,
-                        mix: false,
-                        more,
-                    },
-                );
-                // As on any playlist's page.
-                ui.add_space(5.0);
-                let length = crate::vk::release_info::total_length(&tracks, language);
-                detail_ui::tracks_heading(ui, language, Some(tracks.len()), length);
-                ui.add_space(8.0);
-                if tracks.is_empty() {
-                    self.local_files_empty(ui);
-                    return;
-                }
-                if let Scan::Done { unreadable, capped } = self.local.scan
-                    && (unreadable > 0 || capped)
-                {
-                    let mut notes = Vec::new();
-                    if unreadable > 0 {
-                        notes.push(crate::vk::release_info::counted(
-                            unreadable as u64,
-                            language,
-                            [
-                                "файл не читается",
-                                "файла не читаются",
-                                "файлов не читаются",
-                            ],
-                            ["file could not be read", "files could not be read"],
-                        ));
-                    }
-                    if capped {
-                        notes.push(
-                            language
-                                .text(
-                                    "показаны первые 20 000 треков",
-                                    "showing the first 20,000 tracks",
-                                )
-                                .to_owned(),
-                        );
-                    }
-                    theme::inset_heading(ui, |ui| {
-                        ui.label(
-                            RichText::new(notes.join(" · "))
-                                .small()
-                                .color(theme::muted()),
-                        )
-                    });
-                    ui.add_space(4.0);
-                }
-                ui.spacing_mut().item_spacing.y = 4.0;
-                let show_date = track_sort::Extra {
-                    album: true,
-                    date: tracks.iter().any(|track| track.added.is_some()),
-                };
-                let sort = self.current_sort();
-                let index_width = track_index_width(ui, tracks.len());
-                if let Some(column) = track_sort::header(
-                    ui,
+        let local = egui::ScrollArea::vertical()
+            .id_salt("local-files")
+            .auto_shrink([false, false]);
+        // Rows of a reorderable list scroll through `Lane` on touch.
+        let local = if touch_reorder {
+            local.scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Never,
+                ..Default::default()
+            })
+        } else {
+            local
+        };
+        theme::scroll_area(ui, local, |ui| {
+            action = detail_ui::local_header(
+                ui,
+                &mut self.covers,
+                detail_ui::AlbumView {
+                    cover_key: None,
                     language,
-                    sort,
-                    show_date,
-                    index_width,
-                    false,
-                    download_app::controls_width(self.list_buttons(ui.available_width())),
-                ) {
-                    self.set_sort(column);
-                    ui.ctx().request_repaint();
+                    title: language.text("Локальные треки", "Local tracks"),
+                    artists: &[],
+                    creator: None,
+                    image_url: cover_url.as_deref(),
+                    subtitle: &folder,
+                    track_count: tracks.len(),
+                    loading: self.local.scan == Scan::Scanning && tracks.is_empty(),
+                    playing,
+                    // Only its cover: the pencil opens that.
+                    can_edit_playlist: true,
+                    follow: None,
+                    mix: false,
+                    more,
+                },
+            );
+            // As on any playlist's page.
+            ui.add_space(5.0);
+            let length = crate::vk::release_info::total_length(&tracks, language);
+            detail_ui::tracks_heading(ui, language, Some(tracks.len()), length);
+            ui.add_space(8.0);
+            if tracks.is_empty() {
+                self.local_files_empty(ui);
+                return;
+            }
+            if let Scan::Done { unreadable, capped } = self.local.scan
+                && (unreadable > 0 || capped)
+            {
+                let mut notes = Vec::new();
+                if unreadable > 0 {
+                    notes.push(crate::vk::release_info::counted(
+                        unreadable as u64,
+                        language,
+                        [
+                            "файл не читается",
+                            "файла не читаются",
+                            "файлов не читаются",
+                        ],
+                        ["file could not be read", "files could not be read"],
+                    ));
                 }
-                let shuffle = track_sort::shuffle_row(ui, language, index_width);
-                let sorted = self.sorted_page_rows(track_sort::PageList::Local(&tracks));
-                track_action = self.ordered_track_rows(
-                    ui,
-                    &tracks,
-                    sorted.as_deref(),
-                    1,
-                    active,
-                    "local-track-rows",
-                    show_date,
-                    sorted.is_none() && self.local_reorderable(),
-                );
-                if shuffle {
-                    track_action = Some(TrackAction::Shuffle);
+                if capped {
+                    notes.push(
+                        language
+                            .text(
+                                "показаны первые 20 000 треков",
+                                "showing the first 20,000 tracks",
+                            )
+                            .to_owned(),
+                    );
                 }
-            },
-        );
+                theme::inset_heading(ui, |ui| {
+                    ui.label(
+                        RichText::new(notes.join(" · "))
+                            .small()
+                            .color(theme::muted()),
+                    )
+                });
+                ui.add_space(4.0);
+            }
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let show_date = track_sort::Extra {
+                album: true,
+                date: tracks.iter().any(|track| track.added.is_some()),
+            };
+            let sort = self.current_sort();
+            let index_width = track_index_width(ui, tracks.len());
+            if let Some(column) = track_sort::header(
+                ui,
+                language,
+                sort,
+                show_date,
+                index_width,
+                false,
+                download_app::controls_width(self.list_buttons(ui.available_width())),
+            ) {
+                self.set_sort(column);
+                ui.ctx().request_repaint();
+            }
+            let shuffle = track_sort::shuffle_row(ui, language, index_width);
+            let sorted = self.sorted_page_rows(track_sort::PageList::Local(&tracks));
+            track_action = self.ordered_track_rows(
+                ui,
+                &tracks,
+                sorted.as_deref(),
+                1,
+                active,
+                "local-track-rows",
+                show_date,
+                sorted.is_none() && self.local_reorderable(),
+            );
+            if shuffle {
+                track_action = Some(TrackAction::Shuffle);
+            }
+        });
         if let Some(action) = track_action {
             self.handle_track_action(&ctx, action);
             return;

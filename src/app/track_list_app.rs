@@ -33,6 +33,7 @@ impl MusicApp {
             })?;
             Some((row, slots.clone()))
         });
+        lane.apply_touch_scroll(ui);
         let lifted = lane.dragging() || lane.suppressing();
         let mut action = None;
         // One extra row at each edge covers rows sliding into view.
@@ -49,7 +50,16 @@ impl MusicApp {
                 continue;
             }
             let rect = lane.rect(ui.ctx(), row, key);
+            if let Some(origin) = lane.touch_drag_origin()
+                && rect.contains(origin)
+            {
+                lane.start(ui, row, key, rect, slots.clone());
+            }
+            if lane.hides(key) {
+                continue;
+            }
             self.row_drag_enabled = !lane.dragging();
+            self.row_drag_armed = lane.touch_armed_at(rect) || lane.touch_lift_at(rect);
             let intent = ui
                 .scope_builder(
                     egui::UiBuilder::new()
@@ -58,6 +68,7 @@ impl MusicApp {
                     |ui| self.track_row(ui, &track, index, active, show_date),
                 )
                 .inner;
+            self.row_drag_armed = false;
             self.row_drag_enabled = false;
             if let Some(started) = self.row_drag_started.take() {
                 lane.start(ui, row, key, started, slots.clone());
@@ -437,7 +448,7 @@ impl MusicApp {
                                 self.open_password_login();
                             }
                             if ui
-                                .button(t("Войти по QR-коду", "Sign in with QR code"))
+                                .button(self.language.alternate_sign_in_label())
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -744,26 +755,38 @@ impl MusicApp {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.style_mut().interaction.selectable_labels = false;
                 theme::fade_next_scroll_bar();
+                let list = egui::ScrollArea::vertical()
+                    .id_salt((
+                        "track-list",
+                        match &self.page {
+                            MusicPage::Recent => "recent",
+                            MusicPage::Collection(id) => id,
+                            MusicPage::ArtistLibrary(artist) | MusicPage::ArtistPopular(artist) => {
+                                artist.id.as_str()
+                            }
+                            _ => "library",
+                        },
+                        match &self.page {
+                            MusicPage::ArtistLibrary(_) => 1u8,
+                            MusicPage::ArtistPopular(_) => 2u8,
+                            _ => 0u8,
+                        },
+                    ))
+                    .max_height(ui.available_height().max(row_height))
+                    .auto_shrink([false, false]);
+                // A reorderable list scrolls by the finger in `Lane`, because a
+                // built-in drag would steal the row once its second is up.
+                let list = if reorder {
+                    list.scroll_source(egui::scroll_area::ScrollSource {
+                        drag: egui::scroll_area::DragScroll::Never,
+                        ..Default::default()
+                    })
+                } else {
+                    list
+                };
                 theme::scroll_rows_led(
                     ui,
-                    egui::ScrollArea::vertical()
-                        .id_salt((
-                            "track-list",
-                            match &self.page {
-                                MusicPage::Recent => "recent",
-                                MusicPage::Collection(id) => id,
-                                MusicPage::ArtistLibrary(artist)
-                                | MusicPage::ArtistPopular(artist) => artist.id.as_str(),
-                                _ => "library",
-                            },
-                            match &self.page {
-                                MusicPage::ArtistLibrary(_) => 1u8,
-                                MusicPage::ArtistPopular(_) => 2u8,
-                                _ => 0u8,
-                            },
-                        ))
-                        .max_height(ui.available_height().max(row_height))
-                        .auto_shrink([false, false]),
+                    list,
                     lead,
                     row_height,
                     visible.len(),
@@ -910,19 +933,25 @@ impl MusicApp {
                         .any(|rect| rect.intersect(ui.clip_rect()).contains(point))
                     && ui.ctx().layer_id_at(point) == Some(ui.layer_id())
             });
+        // On touch screens a still finger opens the menu after two seconds.
+        // egui's own long touch is earlier and also drives the one-second
+        // reorder hold, so the menu timing is handled here instead.
+        let touch_held = touch_menu_held(ui, areas);
         let id = response.id.with(("track-context-menu", track.key()));
         let target_id = id.with("target");
-        if requested || response.secondary_clicked() {
+        if requested || touch_held {
             let target = target.unwrap_or_default();
             ui.ctx()
                 .data_mut(|data| data.insert_temp(target_id, target));
         }
-        let popup = egui::Popup::context_menu(response).id(id);
-        let popup = if requested {
-            popup.open_memory(egui::SetOpenCommand::Bool(true))
+        let open = if requested || touch_held {
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if response.clicked() {
+            Some(egui::SetOpenCommand::Bool(false))
         } else {
-            popup
+            None
         };
+        let popup = egui::Popup::context_menu(response).id(id).open_memory(open);
         let language = self.language;
         let connected = !self.demo && self.search_ready();
         popup
@@ -1132,14 +1161,24 @@ impl MusicApp {
             .is_some_and(|current| current.key() == track.key());
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), Sense::hover());
-        // Every row can be carried to a playlist or the queue; rows of a
-        // reorderable list also move within it.
+        // A finger on a row senses only a click, so the list under it takes
+        // the swipe and scrolls; holding it still moves the row after a
+        // second and opens its menu after two. Every mouse row can be carried
+        // to a playlist or the queue; rows of a reorderable list also move
+        // within it.
+        let touch = ui.input(|input| input.any_touches());
+        let touch_screen = cfg!(target_os = "android") || touch;
+        let touch_menu = touch && touch_menu_held(ui, &[rect]);
         let response = ui.interact(
             rect,
             ui.id().with(("track-row", track.key(), index)),
-            Sense::click_and_drag(),
+            if touch_screen {
+                Sense::click()
+            } else {
+                Sense::click_and_drag()
+            },
         );
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if !touch_screen && response.drag_started_by(egui::PointerButton::Primary) {
             if self.row_drag_enabled {
                 self.row_drag_started = Some(rect);
             } else if !self.row_drag_lane && crate::ui::track_drag::carried(ui.ctx()).is_none() {
@@ -1162,15 +1201,26 @@ impl MusicApp {
                     .hover_pos()
                     .is_some_and(|point| rect.contains(point))
             });
+        let armed = self.row_drag_armed;
         ui.painter().rect_filled(
             rect,
             5.0,
-            if row_hovered {
+            if armed {
+                theme::selected()
+            } else if row_hovered {
                 theme::surface()
             } else {
                 theme::background()
             },
         );
+        if armed {
+            ui.painter().rect_stroke(
+                rect,
+                5.0,
+                egui::Stroke::new(1.0, theme::accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
         let index_width = track_index_width(
             ui,
             self.view_tracks()
@@ -1204,6 +1254,7 @@ impl MusicApp {
                 if index_response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
+                    && !touch_menu
                 {
                     action = Some(TrackAction::Play(track.key()));
                 }
@@ -1384,12 +1435,20 @@ impl MusicApp {
                 );
             },
         );
+        // A held finger is not a tap: its menu or lifted row owns the gesture,
+        // even if a control under the finger reports a click.
+        if touch_menu || self.row_drag_armed {
+            action = None;
+            menu_target = None;
+        }
         if let Some(intent) = self.track_popup(ui, &response, rect, track, menu_target) {
             action = Some(intent);
         }
         release_pointer_focus(&response);
         ui.advance_cursor_after_rect(rect);
-        let row_clicked = action.is_none()
+        let row_clicked = !touch_menu
+            && !self.row_drag_armed
+            && action.is_none()
             && !controls_contain_pointer
             && !index_contains_pointer
             && response.clicked_by(egui::PointerButton::Primary);
@@ -1438,4 +1497,45 @@ impl MusicApp {
             }
         }
     }
+}
+
+/// Whether a touch held still for the menu time began on one of `areas`.
+fn touch_menu_held(ui: &egui::Ui, areas: &[egui::Rect]) -> bool {
+    if !ui.is_enabled() {
+        return false;
+    }
+    let (held, wait) = ui.input(|input| {
+        let (Some(origin), Some(pos), Some(start)) = (
+            input.pointer.press_origin(),
+            input.pointer.interact_pos(),
+            input.pointer.press_start_time(),
+        ) else {
+            return (false, None);
+        };
+        // The press must belong to this touch, not a mouse that happens to
+        // rest on a row of a touch-screen device.
+        if !input.any_touches() || !input.pointer.primary_down() {
+            return (false, None);
+        }
+        if origin.distance(pos) > row_drag::TOUCH_HOLD_SLOP {
+            return (false, None);
+        }
+        let inside = areas
+            .iter()
+            .any(|rect| rect.intersect(ui.clip_rect()).contains(origin));
+        if !inside {
+            return (false, None);
+        }
+        let elapsed = input.time - start;
+        if elapsed >= row_drag::TOUCH_MENU_HOLD {
+            (true, None)
+        } else {
+            (false, Some(row_drag::TOUCH_MENU_HOLD - elapsed))
+        }
+    });
+    if let Some(wait) = wait {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(wait.max(0.0)));
+    }
+    held
 }

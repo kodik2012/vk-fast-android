@@ -827,7 +827,8 @@ impl MusicApp {
         let mut cover_fullscreen = None;
 
         // Row 1: cover, title/artist, previous/play/next.
-        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::hover());
+        let (row, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::hover());
         let transport_width = 3.0 * 38.0 + 2.0 * 4.0;
         let transport = egui::Rect::from_min_max(
             egui::pos2(row.right() - transport_width, row.top()),
@@ -1133,12 +1134,9 @@ impl MusicApp {
             egui::vec2(ui.available_width(), seek_bar::CONTROL_HEIGHT),
             Sense::hover(),
         );
-        let elapsed_rect =
-            egui::Rect::from_min_size(row.min, egui::vec2(time_width, row.height()));
-        let duration_rect = egui::Rect::from_min_max(
-            egui::pos2(row.right() - time_width, row.top()),
-            row.max,
-        );
+        let elapsed_rect = egui::Rect::from_min_size(row.min, egui::vec2(time_width, row.height()));
+        let duration_rect =
+            egui::Rect::from_min_max(egui::pos2(row.right() - time_width, row.top()), row.max);
         let control_rect = egui::Rect::from_min_max(
             egui::pos2(elapsed_rect.right() + gap, row.top()),
             egui::pos2(duration_rect.left() - gap, row.bottom()),

@@ -35,6 +35,17 @@ impl Language {
         }
     }
 
+    /// Name of the alternate sign-in flow: a QR code on desktop, or the same
+    /// VK link opened in the browser on Android, where a phone cannot scan
+    /// its own screen.
+    pub fn alternate_sign_in_label(self) -> &'static str {
+        if cfg!(target_os = "android") {
+            self.text("Войти по ссылке", "Sign in with link")
+        } else {
+            self.text("Войти по QR-коду", "Sign in with QR code")
+        }
+    }
+
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
             "ru" => Some(Self::Russian),

@@ -373,6 +373,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         error_shown: None,
         playlist_removal: playlist_removal::State::default(),
         row_drag_enabled: false,
+        row_drag_armed: false,
         row_drag_started: None,
         row_drag_lane: false,
         reorder_request: None,

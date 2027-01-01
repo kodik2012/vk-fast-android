@@ -1,6 +1,8 @@
 package io.github.eml3ss.vkfast;
 
 import android.app.NativeActivity;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 
 /**
@@ -14,6 +16,17 @@ public class VkFastActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+    }
+
+    /** Opens a checked https link in the browser or the app handling it (VK). */
+    public boolean openExternalUrl(String url) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            startActivity(intent);
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
     }
 
     @Override

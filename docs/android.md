@@ -55,7 +55,8 @@ AndroidX и WebView: интерфейс egui/eframe рисуется через 
   `NativeActivity`: вся отрисовка, звук и логика в `libmain.so`, а `onDestroy`
   (Back, удаление задачи, завершение процесса) останавливает медиасервис, чтобы
   уведомление не пережило приложение. Пауза от выключения экрана или ухода в фон
-  активность не уничтожает.
+  активность не уничтожает. Метод `openExternalUrl` открывает проверенную ссылку
+  входа (`Intent.ACTION_VIEW`) в браузере или приложении VK.
 - `android/java/io/github/eml3ss/vkfast/MediaPlaybackService.java` — foreground-сервис
   типа `mediaPlayback` (без AndroidX): уведомление `Notification.MediaStyle` с
   действиями предыдущий/пауза-плей/следующий/стоп, `MediaSession` для экрана
@@ -73,7 +74,8 @@ AndroidX и WebView: интерфейс egui/eframe рисуется через 
   `Java_io_github_eml3ss_vkfast_MediaPlaybackService_nativeOnMediaCommand`
   принимает команды `play/pause/toggle/next/previous/stop/seek`. Команды идут в
   `vk_fast::android_deliver_media_command` и `platform::android`, публикация — в
-  `platform::android::publish_media`.
+  `platform::android::publish_media`. Там же JNI-обёртка `open_external_url`
+  вызывает `VkFastActivity.openExternalUrl` для входа по ссылке.
 - `src/platform/system_media.rs` — на Android вместо `souvlaki` бэкенд
   `SystemMedia`: те же типы `Status`/`TrackMetadata`/`Snapshot`/`Command`,
   `PublishCache` и `normalize`, но `publish` передаёт снимок в Java, а
@@ -142,6 +144,16 @@ AndroidX и WebView: интерфейс egui/eframe рисуется через 
   (`SystemSecrets` возвращает `Unsupported`), поэтому `save_record_at` пишет
   обычный JSON с правами `0600` в приватную папку `state/` (как на десктопе без
   keyring). Файл недоступен другим приложениям без root.
+- Вход по QR-коду на Android заменён входом по ссылке: в окне входа та же
+  ссылка `qr_auth` открывается кнопкой «Открыть ссылку» в браузере или
+  приложении VK, после подтверждения вход завершается автоматически. Это тот же
+  прямой токен-вход без cookies и без камеры; QR-код остаётся на десктопе.
+- Сенсорные жесты списка треков: свайп по строке прокручивает список и после
+  отпускания продолжает движение по инерции с затуханием, а касание экрана
+  останавливает его (короткое касание для остановки не нажимает строку);
+  удержание 1 с в переставляемом списке («Моя музыка», свои плейлисты) поднимает
+  строку для перестановки, удержание 2 с открывает меню трека (скачать, убрать
+  из моей музыки и т. д.); подробности — в `docs/features/library.md`.
 - Нет выбора файлов/папок (`rfd`): загрузка своих MP3, смена обложки плейлиста,
   сохранение картинки, выбор папок загрузок и локальной музыки на Android не
   работают и скрыты в настройках.

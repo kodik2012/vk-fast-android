@@ -5,6 +5,70 @@ use super::*;
 
 /// The sidebar's slide time, so both lists move alike.
 const REORDER_SECONDS: f32 = 0.16;
+use crate::ui::scrolling::{GLIDE_DECAY, GLIDE_REST, GLIDE_START, GLIDE_STOP};
+pub(in crate::app) use crate::ui::scrolling::{
+    TOUCH_HOLD_SLOP, TOUCH_MENU_HOLD, TOUCH_REORDER_HOLD,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoldPhase {
+    /// Touch is down inside the slop, not yet held long enough to move.
+    Holding,
+    /// Held a second: moving now drags the row.
+    Armed,
+    /// Moved before it was held: the list scrolls, not a row.
+    Scrolled,
+    /// Held two seconds without moving: the row's menu takes over.
+    Menu,
+}
+
+#[derive(Clone)]
+struct TouchHold {
+    origin: egui::Pos2,
+    last_pos: egui::Pos2,
+    pressed_at: f64,
+    phase: HoldPhase,
+    /// Recent finger heights, for the speed at which it lifts.
+    samples: Vec<(f64, f32)>,
+    /// This touch only stopped a glide: its lift is not a tap.
+    stopped_glide: bool,
+}
+
+impl TouchHold {
+    fn sample(&mut self, time: f64, y: f32) {
+        if let Some((last_time, last_y)) = self.samples.last_mut()
+            && *last_time == time
+        {
+            *last_y = y;
+            return;
+        }
+        self.samples.push((time, y));
+        let cutoff = time - GLIDE_REST;
+        while self.samples.len() > 1 && self.samples[0].0 < cutoff {
+            self.samples.remove(0);
+        }
+    }
+
+    /// The finger's vertical speed when it lifts, over the last moment
+    /// before the lift, points per second. A finger that rested first lifts
+    /// at rest.
+    fn release_speed(&self, now: f64) -> f32 {
+        let Some(&(last_time, last_y)) = self.samples.last() else {
+            return 0.0;
+        };
+        if now - last_time > GLIDE_REST {
+            return 0.0;
+        }
+        let Some(&(first_time, first_y)) = self.samples.first() else {
+            return 0.0;
+        };
+        let dt = last_time - first_time;
+        if dt < 0.008 {
+            return 0.0;
+        }
+        (last_y - first_y) / dt as f32
+    }
+}
 
 #[derive(Clone)]
 struct Drag {
@@ -30,6 +94,14 @@ struct Memory {
     /// The list those rows belonged to: a track in two playlists does not
     /// fly from one list's place to the other's.
     scope: u64,
+    /// The finger resting on a row, if any.
+    touch: Option<TouchHold>,
+    /// Speed still carrying the list after a finger lifted, points per
+    /// second.
+    touch_glide: Option<f32>,
+    /// A finger lifted on this frame after holding a row: that lift is not a
+    /// tap and must not play the row.
+    touch_lift: Option<egui::Pos2>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +207,12 @@ pub(super) struct Lane {
     pub(super) moved: Option<Move>,
     previous: HashSet<u64>,
     drawn: HashSet<u64>,
+    /// A held finger has moved far enough to lift its armed row.
+    touch_drag: bool,
+    /// How far the list under a moving finger scrolls this frame.
+    touch_scroll: f32,
+    /// Where a finger just lifted after holding a row, for one frame.
+    touch_lift: Option<egui::Pos2>,
     /// How far the row above still is from its place, so a row entering
     /// below it moves along instead of waiting in its final place.
     carry: f32,
@@ -192,6 +270,9 @@ impl Lane {
             moved: None,
             previous: HashSet::new(),
             drawn: HashSet::new(),
+            touch_drag: false,
+            touch_scroll: 0.0,
+            touch_lift: None,
             carry: 0.0,
         };
         let frame = ctx.cumulative_frame_nr();
@@ -201,8 +282,14 @@ impl Lane {
             // Another list: no row carries its old place, and no drag
             // started in the old list goes on.
             memory.active = None;
+            memory.touch = None;
+            memory.touch_glide = None;
+            memory.touch_lift = None;
         }
         memory.scope = scope;
+        memory.touch_lift = None;
+        lane.update_touch(&mut memory, ui);
+        lane.touch_lift = memory.touch_lift;
         let inside = pointer
             .is_some_and(|point| point.x >= clip.left() - 8.0 && point.x <= clip.right() + 8.0);
         if let Some(drag) = &mut memory.active {
@@ -249,6 +336,152 @@ impl Lane {
         lane
     }
 
+    /// Follows a finger resting on the list: one second arms its row for
+    /// moving, a second more without moving leaves the row to its menu.
+    fn update_touch(&mut self, memory: &mut Memory, ui: &egui::Ui) {
+        let (pressed, down, released, touches, origin, start, pos, now) = ui.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+                input.any_touches(),
+                input.pointer.press_origin(),
+                input.pointer.press_start_time(),
+                input.pointer.interact_pos(),
+                input.time,
+            )
+        });
+        let mut lifted_speed = None;
+        if pressed && touches {
+            if let Some(origin) = origin.or(pos) {
+                // A finger put down anywhere while the list glides stops it.
+                let stopped_glide = memory.touch_glide.take().is_some();
+                let mut touch = TouchHold {
+                    origin,
+                    last_pos: origin,
+                    pressed_at: start.unwrap_or(now),
+                    phase: HoldPhase::Holding,
+                    samples: vec![(start.unwrap_or(now), origin.y)],
+                    stopped_glide,
+                };
+                if let Some(pos) = pos {
+                    touch.sample(now, pos.y);
+                }
+                memory.touch = Some(touch);
+            }
+        } else if !down || (pos.is_none() && !released) {
+            if released && let Some(mut touch) = memory.touch.take() {
+                if let Some(pos) = pos {
+                    touch.sample(now, pos.y);
+                }
+                match touch.phase {
+                    HoldPhase::Armed | HoldPhase::Menu => {
+                        // The finger lifted after holding the row: let it go
+                        // without also taking the lift for a tap.
+                        memory.touch_lift = Some(touch.origin);
+                    }
+                    HoldPhase::Scrolled if self.clip.contains(touch.origin) => {
+                        let speed = touch.release_speed(now);
+                        if speed.abs() >= GLIDE_START {
+                            lifted_speed = Some(speed);
+                        }
+                    }
+                    HoldPhase::Holding if touch.stopped_glide => {
+                        // A tap that stopped the glide is not a tap on a row.
+                        memory.touch_lift = Some(touch.origin);
+                    }
+                    HoldPhase::Scrolled | HoldPhase::Holding => {}
+                }
+            }
+            memory.touch = None;
+        }
+        if memory.active.is_some() {
+            memory.touch = None;
+            memory.touch_glide = None;
+            return;
+        }
+        if let Some(speed) = lifted_speed {
+            memory.touch_glide = Some(speed);
+        }
+        if let Some(touch) = &mut memory.touch {
+            let moved = pos.is_some_and(|pos| pos.distance(touch.origin) > TOUCH_HOLD_SLOP);
+            let age = (now - touch.pressed_at).max(0.0);
+            let mut scroll = 0.0_f32;
+            match touch.phase {
+                HoldPhase::Holding => {
+                    if age >= TOUCH_REORDER_HOLD {
+                        touch.phase = if age >= TOUCH_MENU_HOLD && !moved {
+                            HoldPhase::Menu
+                        } else {
+                            HoldPhase::Armed
+                        };
+                    } else if moved {
+                        touch.phase = HoldPhase::Scrolled;
+                        if let Some(pos) = pos {
+                            scroll = pos.y - touch.origin.y;
+                        }
+                    }
+                }
+                HoldPhase::Armed => {
+                    if moved {
+                        self.touch_drag = true;
+                    } else if age >= TOUCH_MENU_HOLD {
+                        touch.phase = HoldPhase::Menu;
+                    }
+                }
+                HoldPhase::Scrolled => {
+                    if let Some(pos) = pos {
+                        scroll = pos.y - touch.last_pos.y;
+                    }
+                }
+                HoldPhase::Menu => {}
+            }
+            if let Some(pos) = pos {
+                touch.sample(now, pos.y);
+                touch.last_pos = pos;
+            }
+            if touch.phase == HoldPhase::Scrolled
+                && self.clip.contains(touch.origin)
+                && scroll != 0.0
+            {
+                self.touch_scroll = scroll;
+            }
+            match touch.phase {
+                HoldPhase::Holding if !moved => {
+                    ui.ctx().request_repaint_after(Duration::from_secs_f64(
+                        (TOUCH_REORDER_HOLD - age).max(0.0),
+                    ));
+                }
+                HoldPhase::Armed if !moved => {
+                    ui.ctx().request_repaint_after(Duration::from_secs_f64(
+                        (TOUCH_MENU_HOLD - age).max(0.0),
+                    ));
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some(speed) = memory.touch_glide else {
+            return;
+        };
+        let dt = ui.input(|input| input.stable_dt).clamp(0.001, 0.05);
+        self.touch_scroll = speed * dt;
+        let slower = speed * (-dt / GLIDE_DECAY).exp();
+        memory.touch_glide = (slower.abs() > GLIDE_STOP).then_some(slower);
+        ui.ctx().request_repaint();
+    }
+
+    /// Scrolls a list that leaves its touch scrolling to `update_touch`.
+    pub(super) fn apply_touch_scroll(&self, ui: &egui::Ui) {
+        if self.touch_scroll == 0.0 {
+            return;
+        }
+        ui.scroll_with_delta_animation(
+            egui::vec2(0.0, self.touch_scroll),
+            egui::style::ScrollAnimation::none(),
+        );
+    }
+
     fn ghost_top(&self, drag: &Drag) -> f32 {
         (drag.pointer.y - drag.grab_y).clamp(
             self.clip.top(),
@@ -271,6 +504,28 @@ impl Lane {
         self.away
     }
 
+    /// The finger is still on the row at `rect` and has held it long enough
+    /// to move it.
+    pub(super) fn touch_armed_at(&self, rect: egui::Rect) -> bool {
+        self.memory
+            .touch
+            .as_ref()
+            .is_some_and(|touch| touch.phase == HoldPhase::Armed && rect.contains(touch.origin))
+    }
+
+    /// Where the finger went down when moving should now lift its row.
+    pub(super) fn touch_drag_origin(&self) -> Option<egui::Pos2> {
+        self.touch_drag
+            .then(|| self.memory.touch.as_ref().map(|touch| touch.origin))
+            .flatten()
+    }
+
+    /// A finger lifted from this row after holding it long enough to move:
+    /// that lift must not play the row like a tap.
+    pub(super) fn touch_lift_at(&self, rect: egui::Rect) -> bool {
+        self.touch_lift.is_some_and(|origin| rect.contains(origin))
+    }
+
     /// How a drag ended this frame: let go over the list, or not.
     pub(super) fn ended(&self) -> Option<Ended> {
         self.ended
@@ -280,6 +535,7 @@ impl Lane {
     /// over; the press still held starts nothing new.
     pub(super) fn cancel(&mut self) {
         self.memory.active = None;
+        self.memory.touch = None;
         self.away = false;
     }
 
@@ -382,6 +638,8 @@ impl Lane {
         };
         self.target(&mut drag);
         self.memory.active = Some(drag);
+        self.memory.touch = None;
+        self.memory.touch_glide = None;
         self.memory.suppress_release = true;
     }
 

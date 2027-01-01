@@ -17,12 +17,15 @@ impl MusicApp {
             .constrain(false)
             .show(ctx, |ui| {
                 let (rect, response) = ui.allocate_exact_size(bounds.size(), Sense::click());
-                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
                 if response.clicked() {
                     close = true;
                 }
             });
-        let width = (bounds.width() * 0.84).clamp(240.0, 320.0).min(bounds.width());
+        let width = (bounds.width() * 0.84)
+            .clamp(240.0, 320.0)
+            .min(bounds.width());
         let height = bounds.height();
         let margin = egui::Margin {
             left: 16,

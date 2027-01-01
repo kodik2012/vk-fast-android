@@ -76,10 +76,7 @@ fn run(
     let native = device.default_output_config().map_err(|error| {
         crate::diagnostics::event(
             LOG,
-            &format!(
-                "default_config: kind={:?} detail={error}",
-                error.kind()
-            ),
+            &format!("default_config: kind={:?} detail={error}", error.kind()),
         );
     })?;
     let channels = native.channels();
@@ -139,7 +136,10 @@ fn run(
     stream.play().map_err(|error| {
         crate::diagnostics::event(
             LOG,
-            &format!("stream_play_request: kind={:?} detail={error}", error.kind()),
+            &format!(
+                "stream_play_request: kind={:?} detail={error}",
+                error.kind()
+            ),
         );
     })?;
     let deadline = Instant::now() + START_TIMEOUT;
@@ -158,7 +158,10 @@ fn run(
     // Sleep until the owner drops the OutputStream or the Activity ends. A
     // runtime AAudio error is reported once through `on_error`; the stream is
     // then rebuilt by the player as on the other backends.
-    while stop_requests.recv_timeout(Duration::from_millis(250)).is_err() {
+    while stop_requests
+        .recv_timeout(Duration::from_millis(250))
+        .is_err()
+    {
         if stop.load(Ordering::Acquire) {
             break;
         }

@@ -27,6 +27,20 @@ static SAFE_AREA_PROVIDER: OnceLock<fn() -> [f32; 4]> = OnceLock::new();
 type MediaPublisher = fn(&str, &str, &str, Option<&str>, i64, i32, i64);
 static MEDIA_PUBLISHER: OnceLock<MediaPublisher> = OnceLock::new();
 
+/// Opens an https link through the Activity (`Intent.ACTION_VIEW`).
+/// Implemented in `android/entry` with JNI; the application crate stays
+/// free of `unsafe`.
+type UrlOpener = fn(&str) -> bool;
+static URL_OPENER: OnceLock<UrlOpener> = OnceLock::new();
+
+pub fn set_url_opener(opener: UrlOpener) {
+    let _ = URL_OPENER.set(opener);
+}
+
+pub fn open_url(url: &str) -> bool {
+    URL_OPENER.get().is_some_and(|opener| opener(url))
+}
+
 /// Commands received from the Java `MediaSession`/notification are queued
 /// here and wake egui; the resident application remains the only owner of
 /// playback.

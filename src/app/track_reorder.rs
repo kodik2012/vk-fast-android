@@ -883,4 +883,237 @@ mod drag_tests {
         assert_eq!(ids, [1, 2, 3, 4]);
         assert!(app.reorder_request.is_none() && app.workers.is_empty());
     }
+
+    fn touch_library_app(ctx: &egui::Context, count: usize) -> MusicApp {
+        let mut app = account_ui_app(ctx, Language::English);
+        let client = ApiClient::synthetic();
+        app.session = Some(Session {
+            profile: Profile {
+                id: 42,
+                first_name: "Test".into(),
+                last_name: "Account".into(),
+                avatar_url: None,
+            },
+            cache_warning: false,
+            music: Some(client),
+        });
+        let ids: Vec<i64> = (1..=count as i64).collect();
+        let mut tracks = page(count, &ids).items;
+        for (index, track) in tracks.iter_mut().enumerate() {
+            track.owner_id = 42;
+            track.title = format!("Mine {index}");
+            track.subtitle = Some(String::new());
+            track.library_liked = Some(true);
+            if track.artists.is_empty() {
+                track.artists = vec![crate::model::ArtistRef {
+                    id: "synthetic".into(),
+                    name: "Artist".into(),
+                }];
+            }
+        }
+        app.library.tracks = tracks;
+        app.library.exhausted = true;
+        app.page = MusicPage::Library;
+        app
+    }
+
+    fn touch_events(phase: egui::TouchPhase, pos: egui::Pos2) -> Vec<egui::Event> {
+        let touch = egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(0),
+            phase,
+            pos,
+            force: None,
+        };
+        match phase {
+            egui::TouchPhase::Start => vec![
+                touch,
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            egui::TouchPhase::Move => vec![touch, egui::Event::PointerMoved(pos)],
+            egui::TouchPhase::End => vec![
+                touch,
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+            egui::TouchPhase::Cancel => vec![touch, egui::Event::PointerGone],
+        }
+    }
+
+    #[test]
+    fn a_touch_swipe_scrolls_my_music_instead_of_lifting_its_row() {
+        let ctx = egui::Context::default();
+        let mut app = touch_library_app(&ctx, 24);
+        let size = egui::vec2(720.0, 820.0);
+        let mut frame = 0;
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let before = account_ui_text_rect(&output, "Mine 2").unwrap();
+        let start = egui::pos2(before.right() + 40.0, before.center().y);
+        account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut frame,
+            touch_events(egui::TouchPhase::Start, start),
+        );
+        let mut at = start;
+        for _ in 0..8 {
+            at.y -= 20.0;
+            output = account_ui_frame(
+                &ctx,
+                &mut app,
+                size,
+                &mut frame,
+                touch_events(egui::TouchPhase::Move, at),
+            );
+        }
+        let scrolled = account_ui_text_rect(&output, "Mine 2").unwrap();
+        assert!(
+            scrolled.top() < before.top() - 60.0,
+            "a swipe scrolls the list: {before:?} -> {scrolled:?}"
+        );
+        account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut frame,
+            touch_events(egui::TouchPhase::End, at),
+        );
+        let ids: Vec<_> = app.library.tracks.iter().map(|track| track.id).collect();
+        assert_eq!(ids, (1..=24).collect::<Vec<_>>());
+        assert!(app.playing.is_none());
+        assert!(app.reorder_request.is_none());
+    }
+
+    #[test]
+    fn a_second_long_touch_hold_lifts_the_row_and_release_moves_it() {
+        let ctx = egui::Context::default();
+        let mut app = touch_library_app(&ctx, 4);
+        assert!(app.library_reorderable());
+        let size = egui::vec2(720.0, 820.0);
+        let mut frame = 0;
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let first = account_ui_text_rect(&output, "Mine 0").unwrap();
+        let second = account_ui_text_rect(&output, "Mine 1").unwrap();
+        let start = egui::pos2(first.right() + 40.0, first.center().y);
+        account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut frame,
+            touch_events(egui::TouchPhase::Start, start),
+        );
+        // One second still: the row arms for moving, but nothing has moved.
+        for _ in 0..10 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        assert_eq!(
+            account_ui_text_rect(&output, "Mine 1").unwrap().top(),
+            second.top()
+        );
+        // Moving now lifts the row instead of scrolling.
+        let mut at = start;
+        for _ in 0..6 {
+            at.y += 10.0;
+            output = account_ui_frame(
+                &ctx,
+                &mut app,
+                size,
+                &mut frame,
+                touch_events(egui::TouchPhase::Move, at),
+            );
+        }
+        for _ in 0..4 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let slid = account_ui_text_rect(&output, "Mine 1").unwrap();
+        assert!(
+            slid.top() < second.top() - 30.0,
+            "the neighbour slides up into the gap: {second:?} -> {slid:?}"
+        );
+        // Release commits the move; the frame runs without the helper's
+        // no-worker assertion, since a VK reorder starts its request worker.
+        frame += 1;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(f64::from(frame) * 0.1),
+                events: touch_events(egui::TouchPhase::End, at),
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        )
+        .textures_delta
+        .clear();
+        let ids: Vec<_> = app.library.tracks.iter().map(|track| track.id).collect();
+        assert_eq!(ids, [2, 1, 3, 4]);
+        assert!(app.reorder_request.is_some());
+        app.reorder_request = None;
+    }
+
+    #[test]
+    fn a_two_second_touch_hold_opens_the_track_menu_without_playing() {
+        let ctx = egui::Context::default();
+        let mut app = touch_library_app(&ctx, 4);
+        let size = egui::vec2(720.0, 820.0);
+        let mut frame = 0;
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let first = account_ui_text_rect(&output, "Mine 0").unwrap();
+        let start = egui::pos2(first.right() + 40.0, first.center().y);
+        account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut frame,
+            touch_events(egui::TouchPhase::Start, start),
+        );
+        // At one second the row is only armed for moving: no menu yet.
+        for _ in 0..10 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        assert!(account_ui_text_rect(&output, "Add to queue").is_none());
+        // A second more without moving opens the existing track menu.
+        for _ in 0..10 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        assert!(
+            account_ui_text_rect(&output, "Add to queue").is_some(),
+            "the track menu opens after two seconds"
+        );
+        assert!(account_ui_text_rect(&output, "Download").is_some());
+        assert!(app.playing.is_none());
+        let ids: Vec<_> = app.library.tracks.iter().map(|track| track.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+        // Lifting the finger leaves the menu open and plays nothing.
+        output = account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut frame,
+            touch_events(egui::TouchPhase::End, start),
+        );
+        assert!(account_ui_text_rect(&output, "Add to queue").is_some());
+        assert!(app.playing.is_none());
+        assert!(app.reorder_request.is_none());
+    }
 }
