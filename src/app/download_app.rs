@@ -51,12 +51,24 @@ struct DownloadTask {
 }
 
 impl MusicApp {
-    /// The folder downloads go to: the chosen one or the system's.
+    /// The folder downloads go to: the chosen one or the system's. On
+    /// Android a finished track is staged in the app's cache and then handed
+    /// to the shared Music collection (`Music/VK Fast`), so no user folder
+    /// is involved.
     pub(super) fn download_dir(&self) -> PathBuf {
-        if self.download_dir.is_empty() {
-            crate::audio::downloads::default_dir()
-        } else {
-            PathBuf::from(&self.download_dir)
+        #[cfg(target_os = "android")]
+        {
+            crate::storage::app_paths::cache_dir()
+                .map(|cache| cache.join("downloads"))
+                .unwrap_or_else(|_| std::env::temp_dir().join("vk-fast-downloads"))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            if self.download_dir.is_empty() {
+                crate::audio::downloads::default_dir()
+            } else {
+                PathBuf::from(&self.download_dir)
+            }
         }
     }
 
@@ -753,7 +765,25 @@ impl DownloadTask {
         std::io::copy(&mut (&mut *source).take(end - start), file.as_file_mut()).map_err(|_| ())?;
         file.as_file_mut().sync_all().map_err(|_| ())?;
         let name = crate::audio::downloads::file_name(&artist, &title, extension);
-        crate::audio::downloads::place(file, &dir, &name).map_err(|_| ())
+        #[cfg(target_os = "android")]
+        {
+            // The staging file is private to the app; MediaStore copies it
+            // into the shared "Music/VK Fast" folder.
+            let staged = crate::audio::downloads::place(file, &dir, &name).map_err(|_| ())?;
+            let saved = crate::platform::android::save_audio(
+                &staged.to_string_lossy(),
+                &name,
+                crate::audio::downloads::mime_type(extension),
+            );
+            let _ = std::fs::remove_file(&staged);
+            saved.map(PathBuf::from).ok_or_else(|| {
+                crate::diagnostics::event("download", "saving failed");
+            })
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            crate::audio::downloads::place(file, &dir, &name).map_err(|_| ())
+        }
     }
 }
 

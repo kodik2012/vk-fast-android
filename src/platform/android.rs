@@ -41,6 +41,22 @@ pub fn open_url(url: &str) -> bool {
     URL_OPENER.get().is_some_and(|opener| opener(url))
 }
 
+/// Saves a finished download into the shared Music collection
+/// (`Music/VK Fast` through MediaStore on Android 10+). Implemented in
+/// `android/entry` with JNI; returns the saved location for the UI.
+type AudioSaver = fn(&str, &str, &str) -> Option<String>;
+static AUDIO_SAVER: OnceLock<AudioSaver> = OnceLock::new();
+
+pub fn set_audio_saver(saver: AudioSaver) {
+    let _ = AUDIO_SAVER.set(saver);
+}
+
+pub fn save_audio(source_path: &str, display_name: &str, mime_type: &str) -> Option<String> {
+    AUDIO_SAVER
+        .get()
+        .and_then(|saver| saver(source_path, display_name, mime_type))
+}
+
 /// Commands received from the Java `MediaSession`/notification are queued
 /// here and wake egui; the resident application remains the only owner of
 /// playback.

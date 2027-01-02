@@ -9,7 +9,9 @@ use std::{
 
 /// The system's Downloads folder: the XDG user directory on Linux (which
 /// may be localized, e.g. "Загрузки"), the shell folder on Windows; the
-/// `Downloads` folder in the home directory where neither says.
+/// `Downloads` folder in the home directory where neither says. Android
+/// downloads go to the shared Music collection instead (MusicSaver).
+#[cfg(not(target_os = "android"))]
 pub fn default_dir() -> PathBuf {
     user_dir(UserDir::Downloads)
 }
@@ -17,6 +19,7 @@ pub fn default_dir() -> PathBuf {
 /// A user folder the system names.
 #[derive(Clone, Copy)]
 pub enum UserDir {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     Downloads,
     Music,
 }
@@ -141,6 +144,19 @@ pub fn file_name(artist: &str, title: &str, extension: &str) -> String {
         stem
     };
     format!("{stem}.{extension}")
+}
+
+/// The MIME type of a saved track, for MediaStore on Android.
+#[cfg(target_os = "android")]
+pub fn mime_type(extension: &str) -> &'static str {
+    match extension {
+        "m4a" | "mp4" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "ogg" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        _ => "audio/mpeg",
+    }
 }
 
 /// Moves the finished `file` into `dir` as `name`, as "name (2)" and so on

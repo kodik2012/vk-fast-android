@@ -29,6 +29,15 @@ public class VkFastActivity extends NativeActivity {
         }
     }
 
+    /**
+     * Saves a finished download into the shared music collection
+     * ("Music/VK Fast") through {@link MusicSaver}; returns where it went,
+     * or null when it could not be saved.
+     */
+    public String saveAudioTrack(String sourcePath, String displayName, String mimeType) {
+        return MusicSaver.save(this, sourcePath, displayName, mimeType);
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();

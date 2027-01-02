@@ -56,7 +56,15 @@ AndroidX и WebView: интерфейс egui/eframe рисуется через 
   (Back, удаление задачи, завершение процесса) останавливает медиасервис, чтобы
   уведомление не пережило приложение. Пауза от выключения экрана или ухода в фон
   активность не уничтожает. Метод `openExternalUrl` открывает проверенную ссылку
-  входа (`Intent.ACTION_VIEW`) в браузере или приложении VK.
+  входа (`Intent.ACTION_VIEW`) в браузере или приложении VK, а `saveAudioTrack`
+  передаёт готовый файл в `MusicSaver`.
+- `android/java/io/github/eml3ss/vkfast/MusicSaver.java` — сохранение скачанных
+  треков в общую медиатеку: на Android 10+ (API 29+) вставка в `MediaStore.Audio`
+  с `RELATIVE_PATH = Music/VK Fast` и `IS_PENDING`, без разрешений на хранилище
+  (Android 15 разрешает приложению создавать свои медиафайлы без запроса прав);
+  на Android 8–9 — в собственную внешнюю папку `Music/VK Fast` приложения
+  (`getExternalFilesDir`, тоже без разрешений). Имя при совпадении система
+  меняет сама («(2)»), исходный файл остаётся во временной папке приложения.
 - `android/java/io/github/eml3ss/vkfast/MediaPlaybackService.java` — foreground-сервис
   типа `mediaPlayback` (без AndroidX): уведомление `Notification.MediaStyle` с
   действиями предыдущий/пауза-плей/следующий/стоп, `MediaSession` для экрана
@@ -75,7 +83,9 @@ AndroidX и WebView: интерфейс egui/eframe рисуется через 
   принимает команды `play/pause/toggle/next/previous/stop/seek`. Команды идут в
   `vk_fast::android_deliver_media_command` и `platform::android`, публикация — в
   `platform::android::publish_media`. Там же JNI-обёртка `open_external_url`
-  вызывает `VkFastActivity.openExternalUrl` для входа по ссылке.
+  вызывает `VkFastActivity.openExternalUrl` для входа по ссылке, а
+  `save_audio_track` — `VkFastActivity.saveAudioTrack` для сохранения
+  скачанного трека (`vk_fast::set_android_audio_saver`).
 - `src/platform/system_media.rs` — на Android вместо `souvlaki` бэкенд
   `SystemMedia`: те же типы `Status`/`TrackMetadata`/`Snapshot`/`Command`,
   `PublishCache` и `normalize`, но `publish` передаёт снимок в Java, а
@@ -157,8 +167,13 @@ AndroidX и WebView: интерфейс egui/eframe рисуется через 
 - Нет выбора файлов/папок (`rfd`): загрузка своих MP3, смена обложки плейлиста,
   сохранение картинки, выбор папок загрузок и локальной музыки на Android не
   работают и скрыты в настройках.
-- Скачивание треков использует папку из настроек; на Android путь по умолчанию
-  может быть недоступен для записи — папка сохранения в настройках не выбирается.
+- Скачивание треков сохраняет готовый файл (с нашим ID3-тегом) в общую папку
+  «Музыка → VK Fast» (`Music/VK Fast`) через `MediaStore.Audio` на Android 10+ —
+  файл сразу виден в проводнике и музыкальных плеерах, разрешения на хранилище не
+  нужны; на Android 8–9 — в `Android/data/io.github.eml3ss.vkfast/files/Music/VK Fast`.
+  Сборка идёт во временную папку `cache/downloads` приватного каталога и
+  удаляется после сохранения. Папка сохранения в настройках Android по-прежнему
+  скрыта: системный выбор папки (`rfd`) там недоступен.
 - Кэш аудио и обложек ограничен размером по умолчанию; при нехватке памяти
   Android сам выгружает процесс.
 

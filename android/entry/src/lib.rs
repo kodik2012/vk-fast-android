@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use jni::{
     JavaVM, jni_sig, jni_str,
-    objects::{JClass, JObject, JValue},
+    objects::{JClass, JObject, JString, JValue},
 };
 use winit::platform::android::activity::AndroidApp;
 
@@ -251,6 +251,52 @@ fn open_external_url(url: &str) -> bool {
     }
 }
 
+/// Saves a finished download through `VkFastActivity.saveAudioTrack`
+/// (MediaStore "Music/VK Fast" on Android 10+, the app's own Music folder
+/// before). Returns the saved location for the UI, or `None`.
+fn save_audio_track(source_path: &str, display_name: &str, mime_type: &str) -> Option<String> {
+    let (vm, activity) = (VM.load(Ordering::Acquire), ACTIVITY.load(Ordering::Acquire));
+    if vm == 0 || activity == 0 {
+        return None;
+    }
+    // SAFETY: both pointers were stored from the live `AndroidApp`; the JVM
+    // and Activity outlive the native thread loop.
+    let vm = unsafe { JavaVM::from_raw(vm as *mut _) };
+    match vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+        // SAFETY: the Activity global reference stays valid while the native
+        // thread runs, and this local reference does not escape the frame.
+        let activity = unsafe { JObject::from_raw(env, activity as jni::sys::jobject) };
+        let source: JObject = env.new_string(source_path)?.into();
+        let name: JObject = env.new_string(display_name)?.into();
+        let mime: JObject = env.new_string(mime_type)?.into();
+        let saved = env
+            .call_method(
+                &activity,
+                jni_str!("saveAudioTrack"),
+                jni_sig!(
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+                ),
+                &[
+                    JValue::Object(&source),
+                    JValue::Object(&name),
+                    JValue::Object(&mime),
+                ],
+            )?
+            .l()?;
+        if saved.as_raw().is_null() {
+            return Ok(None);
+        }
+        let saved = env.cast_local::<JString>(saved)?;
+        Ok(Some(saved.try_to_string(env)?))
+    }) {
+        Ok(saved) => saved,
+        Err(error) => {
+            eprintln!("VK Fast: could not save the downloaded track: {error:?}");
+            None
+        }
+    }
+}
+
 /// Called from `MediaPlaybackService.nativeOnMediaCommand` (Java main thread):
 /// 1 play, 2 pause, 3 toggle, 4 next, 5 previous, 6 stop, 7 seek to ms.
 ///
@@ -274,5 +320,6 @@ pub fn android_main(app: AndroidApp) {
     vk_fast::set_android_safe_area_provider(safe_area_insets_px);
     vk_fast::set_android_media_publisher(media_publish);
     vk_fast::set_android_url_opener(open_external_url);
+    vk_fast::set_android_audio_saver(save_audio_track);
     vk_fast::android_run(app);
 }

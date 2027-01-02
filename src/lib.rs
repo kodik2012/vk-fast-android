@@ -49,6 +49,13 @@ pub fn set_android_url_opener(opener: fn(&str) -> bool) {
     platform::android::set_url_opener(opener);
 }
 
+/// Registers the JNI audio saver from `android/entry`
+/// (`source path, display name, mime type` -> saved location or `None`).
+#[cfg(target_os = "android")]
+pub fn set_android_audio_saver(saver: fn(&str, &str, &str) -> Option<String>) {
+    platform::android::set_audio_saver(saver);
+}
+
 /// Delivers a media transport command from the Java `MediaSession`/notification.
 #[cfg(target_os = "android")]
 pub fn android_deliver_media_command(code: i32, position_ms: i64) {
